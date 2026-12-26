@@ -660,11 +660,15 @@ doneSlowDrain:
 		t.Fatalf("live subscribe: %v", err)
 	}
 	defer liveSub.Cancel()
+	liveAck := make(chan struct{}, 110)
 	liveDrainDone := make(chan struct{})
 	go func() {
 		defer close(liveDrainDone)
 		for i := 0; i < 110; i++ {
-			<-liveSub.LiveChan
+			if _, ok := <-liveSub.LiveChan; !ok {
+				return
+			}
+			liveAck <- struct{}{}
 		}
 	}()
 
@@ -673,9 +677,15 @@ doneSlowDrain:
 		t.Fatalf("stuck subscribe: %v", err)
 	}
 	activeBefore := broker.Stats().SubscribersActive // 2 (liveSub + stuckSub)
-	// Overflow liveCh (32) + ControlMaxBacklog (64) + extra control events without reading stuckSub.
+	// Overflow liveCh (32) + ControlMaxBacklog (64) + extra control events without reading stuckSub,
+	// while waiting for liveSub to consume each frame so liveSub is never starved by scheduler delay.
 	for i := 0; i < 110; i++ {
 		_, _ = broker.Publish(ctx, events.EventNotice, events.NoticePayload{Level: "info", Message: fmt.Sprintf("ctrl-%d", i)})
+		select {
+		case <-liveAck:
+		case <-time.After(time.Second):
+			t.Fatalf("live subscriber stalled at control event %d", i)
+		}
 	}
 	<-liveDrainDone
 	select {
