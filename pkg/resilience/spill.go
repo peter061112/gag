@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -409,12 +410,12 @@ func (m *SpillManager) storeBytes(callID, toolName, ext, mimeType string, data [
 		oldest := oldestElem.Value.(*spillEntry)
 		m.lru.Remove(oldestElem)
 		delete(m.byID, oldest.id)
+		m.evicted[oldest.id] = struct{}{}
 		if oldest.path != "" {
 			delete(m.byPath, oldest.path)
-			_ = os.Remove(oldest.path)
 			m.evicted[oldest.path] = struct{}{}
+			_ = os.Remove(oldest.path)
 		}
-		m.evicted[oldest.id] = struct{}{}
 		m.totalBytes -= oldest.sizeBytes
 		evictedCount++
 	}
@@ -616,6 +617,11 @@ func (m *SpillManager) ReadBytes(refOrPath string) ([]byte, error) {
 		if isSymlinkLoopErr(err) {
 			return nil, fmt.Errorf("%w: symlink rejected on open (%q)", ErrSecurityBlocked, refOrPath)
 		}
+		// Re-check eviction under lock in case concurrent LRU eviction removed the file
+		// between resolveContainedDiskPath and openFileNoFollow.
+		if errors.Is(err, os.ErrNotExist) && m.isEvictedDiskPath(refOrPath, resolved) {
+			return nil, ErrSpillEvicted
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -645,6 +651,23 @@ func (m *SpillManager) ReadBytes(refOrPath string) ([]byte, error) {
 	m.mu.Unlock()
 
 	return data, nil
+}
+
+func (m *SpillManager) isEvictedDiskPath(refOrPath, resolved string) bool {
+	cleaned := filepath.Clean(refOrPath)
+	baseID := strings.TrimSuffix(filepath.Base(resolved), filepath.Ext(resolved))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.evicted[cleaned]; ok {
+		return true
+	}
+	if _, ok := m.evicted[resolved]; ok {
+		return true
+	}
+	if _, ok := m.evicted[baseID]; ok {
+		return true
+	}
+	return false
 }
 
 // ReadLines reads a 1-based line range [startLine, startLine+maxLines-1] from a spill artifact,
