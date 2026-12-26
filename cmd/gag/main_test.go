@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -30,11 +31,15 @@ func reserveFreeLoopbackAddr(t *testing.T) string {
 
 func waitForHealthz(t *testing.T, addr string) {
 	t.Helper()
-	client := &http.Client{Timeout: 500 * time.Millisecond}
+	client := &http.Client{
+		Timeout:   500 * time.Millisecond,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := client.Get("http://" + addr + "/healthz")
 		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return
@@ -143,14 +148,19 @@ func TestRunServerWiringAndShutdown(t *testing.T) {
 		}, strings.NewReader(""), &outFlag, &errFlag)
 	}()
 	waitForHealthz(t, flagAddr)
-	loginResp, err := http.Post("http://"+flagAddr+"/v1/auth/login", "application/json", strings.NewReader(`{"username":"tester","password":"pass123"}`))
+	loginClient := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	loginResp, err := loginClient.Post("http://"+flagAddr+"/v1/auth/login", "application/json", strings.NewReader(`{"username":"tester","password":"pass123"}`))
 	if err != nil {
 		cancelFlag()
 		<-doneFlag
 		t.Fatalf("POST /v1/auth/login failed: %v", err)
 	}
-	defer loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, loginResp.Body)
+		_ = loginResp.Body.Close()
 		cancelFlag()
 		<-doneFlag
 		t.Fatalf("POST /v1/auth/login status = %d, want 200 (stderr=%q)", loginResp.StatusCode, errFlag.String())
@@ -164,10 +174,14 @@ func TestRunServerWiringAndShutdown(t *testing.T) {
 		} `json:"principal"`
 	}
 	if err := json.NewDecoder(loginResp.Body).Decode(&loginPayload); err != nil {
+		_, _ = io.Copy(io.Discard, loginResp.Body)
+		_ = loginResp.Body.Close()
 		cancelFlag()
 		<-doneFlag
 		t.Fatalf("decode login response: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, loginResp.Body)
+	_ = loginResp.Body.Close()
 	if loginPayload.User.Username != "tester" || len(loginPayload.Principal.Scopes) != len(wantScopes) {
 		cancelFlag()
 		<-doneFlag

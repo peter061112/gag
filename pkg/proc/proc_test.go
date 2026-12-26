@@ -50,8 +50,10 @@ func TestHelperCrashParent(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		gpFile := filepath.Join(wsDir, fmt.Sprintf("grand-%d.pid", i))
 		isPTY := i == 2
+		// Ignore SIGHUP so the PTY orphan tree survives kernel PTY master hangup upon
+		// parent SIGKILL and is guaranteed to be reaped by ReapOrphans via -PGID.
 		res, err := sup.ExecStart(ctx, StartOptions{
-			ShellCommand: fmt.Sprintf("sleep 60 & echo $! > %q; wait", gpFile),
+			ShellCommand: fmt.Sprintf("trap '' HUP; sleep 60 & echo $! > %q; wait", gpFile),
 			PTY:          isPTY,
 		})
 		if err != nil {

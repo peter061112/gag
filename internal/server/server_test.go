@@ -165,6 +165,7 @@ func newTestServer(t *testing.T, mutate func(*Config)) *Server {
 		t.Fatalf("server.New failed: %v", err)
 	}
 	t.Cleanup(func() {
+		http.DefaultClient.CloseIdleConnections()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
@@ -824,12 +825,19 @@ func TestServeGracefulDrainSIGTERMAndLeaseCleanup(t *testing.T) {
 		t.Fatalf("Start failed: %v", err)
 	}
 	bizURL := "http://" + srv.BusinessAddr()
+	// Use a dedicated non-keep-alive HTTP client so speculative idle TCP connections
+	// in Go's http.DefaultTransport (Go issue #22682) cannot leave StateNew sockets
+	// stalling bizSrv.Shutdown past the 2s drain timeout.
+	httpClient := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
 
 	// Verify /readyz is 200 before drain.
-	r1, err := http.Get(bizURL + "/readyz")
+	r1, err := httpClient.Get(bizURL + "/readyz")
 	if err != nil || r1.StatusCode != http.StatusOK {
 		t.Fatalf("expected /readyz 200, err=%v resp=%v", err, r1)
 	}
+	_, _ = io.Copy(io.Discard, r1.Body)
 	r1.Body.Close()
 
 	// Start 3 active turns across 3 sessions.
@@ -837,21 +845,23 @@ func TestServeGracefulDrainSIGTERMAndLeaseCleanup(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		req, _ := http.NewRequest(http.MethodPost, bizURL+"/v1/sessions", strings.NewReader(`{"title":"Drain Session"}`))
 		req.Header.Set("Authorization", "Bearer tok-alice")
-		res, err := http.DefaultClient.Do(req)
+		res, err := httpClient.Do(req)
 		if err != nil || res.StatusCode != http.StatusCreated {
 			t.Fatalf("create session %d failed: err=%v", i, err)
 		}
 		var m gag.SessionMeta
 		_ = json.NewDecoder(res.Body).Decode(&m)
+		_, _ = io.Copy(io.Discard, res.Body)
 		res.Body.Close()
 		sids = append(sids, m.ID)
 
 		tReq, _ := http.NewRequest(http.MethodPost, bizURL+"/v1/sessions/"+m.ID+"/turns", strings.NewReader(`{"text":"slow-cancel drain"}`))
 		tReq.Header.Set("Authorization", "Bearer tok-alice")
-		tRes, err := http.DefaultClient.Do(tReq)
+		tRes, err := httpClient.Do(tReq)
 		if err != nil || tRes.StatusCode != http.StatusAccepted {
 			t.Fatalf("start turn %d failed: err=%v", i, err)
 		}
+		_, _ = io.Copy(io.Discard, tRes.Body)
 		tRes.Body.Close()
 	}
 
@@ -859,12 +869,13 @@ func TestServeGracefulDrainSIGTERMAndLeaseCleanup(t *testing.T) {
 	srv.BeginDrain()
 
 	// /readyz MUST immediately return 503 with draining=true!
-	r2, err := http.Get(bizURL + "/readyz")
+	r2, err := httpClient.Get(bizURL + "/readyz")
 	if err != nil || r2.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected /readyz 503 during drain, err=%v resp=%v", err, r2)
 	}
 	var readyBody map[string]any
 	_ = json.NewDecoder(r2.Body).Decode(&readyBody)
+	_, _ = io.Copy(io.Discard, r2.Body)
 	r2.Body.Close()
 	if readyBody["draining"] != true || readyBody["ready"] != false {
 		t.Fatalf("unexpected /readyz drain payload: %+v", readyBody)
@@ -873,10 +884,11 @@ func TestServeGracefulDrainSIGTERMAndLeaseCleanup(t *testing.T) {
 	// New write turns MUST be rejected with 503 draining!
 	rejReq, _ := http.NewRequest(http.MethodPost, bizURL+"/v1/sessions/"+sids[0]+"/turns", strings.NewReader(`{"text":"should reject"}`))
 	rejReq.Header.Set("Authorization", "Bearer tok-alice")
-	rejRes, err := http.DefaultClient.Do(rejReq)
+	rejRes, err := httpClient.Do(rejReq)
 	if err != nil || rejRes.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 on new turn during drain, err=%v resp=%v", err, rejRes)
 	}
+	_, _ = io.Copy(io.Discard, rejRes.Body)
 	rejRes.Body.Close()
 
 	// Complete Shutdown -> active runs drop to 0 & all lease cleanup hooks run!

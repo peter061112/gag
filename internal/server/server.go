@@ -737,10 +737,25 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	if bizSrv != nil {
-		recordErr(bizSrv.Shutdown(ctx))
+		if err := bizSrv.Shutdown(ctx); err != nil {
+			recordErr(err)
+			_ = bizSrv.Close()
+		}
 	}
 	if metSrv != nil {
-		recordErr(metSrv.Shutdown(ctx))
+		if err := metSrv.Shutdown(ctx); err != nil {
+			recordErr(err)
+			_ = metSrv.Close()
+		}
+	}
+
+	// Ensure runtime & lease cleanup still get a bounded grace window even if HTTP drain
+	// exhausted ctx (prevents leaking active runs/leases on shutdown deadline).
+	cleanupCtx := ctx
+	var cleanupCancel context.CancelFunc
+	if cleanupCtx.Err() != nil {
+		cleanupCtx, cleanupCancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cleanupCancel()
 	}
 
 	// Persist any live ask_user suspensions prior to runtime shutdown for cross-restart parity.
@@ -748,7 +763,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	// Shut down the shared Runtime so active runs cancel, flush state, and release leases.
 	if s.rt != nil {
-		recordErr(s.rt.Shutdown(ctx))
+		recordErr(s.rt.Shutdown(cleanupCtx))
 	}
 
 	// Wait for run watcher goroutines to finish releasing quotas and trackers.
@@ -759,14 +774,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}()
 	select {
 	case <-waitDone:
-	case <-ctx.Done():
-		recordErr(ctx.Err())
+	case <-cleanupCtx.Done():
+		recordErr(cleanupCtx.Err())
 	}
 
 	// Execute registered lease/sandbox/DTFS/MCP cleanup hooks.
 	for _, hook := range s.cfg.LeaseCleanupHooks {
 		if hook != nil {
-			recordErr(hook(ctx))
+			recordErr(hook(cleanupCtx))
 		}
 	}
 
