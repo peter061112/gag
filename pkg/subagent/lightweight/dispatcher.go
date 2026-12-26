@@ -445,9 +445,18 @@ func (d *LightweightDispatcher) dispatchWithBatch(ctx context.Context, req spi.S
 	}
 
 	// Compute clamped deadline: min(now + childTimeout, parentDeadline).
+	// When clamped to parentDeadline (equal, not strictly earlier), reuse parent's timer
+	// via context.WithCancel so Go's context.WithDeadline (which only short-circuits on
+	// cur.Before(d)) does not spawn a duplicate timerCtx that can fire before the parent.
 	parentDeadline, hasParentDeadline := ctx.Deadline()
 	effectiveDeadline, effectiveTimeout := ClampDeadline(dispatchStart, reqCopy.Timeout, d.cfg.DefaultTimeout, parentDeadline, hasParentDeadline)
-	runCtx, cancel := context.WithDeadline(ctx, effectiveDeadline)
+	var runCtx context.Context
+	var cancel context.CancelFunc
+	if hasParentDeadline && !effectiveDeadline.Before(parentDeadline) {
+		runCtx, cancel = context.WithCancel(ctx)
+	} else {
+		runCtx, cancel = context.WithDeadline(ctx, effectiveDeadline)
+	}
 
 	// Build Turn 1 forked or degraded request snapshot.
 	inherit := reqCopy.InheritPrefix
