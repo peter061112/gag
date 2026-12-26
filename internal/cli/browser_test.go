@@ -332,3 +332,29 @@ func TestLoginAutoOpensBrowserAndRespectsNoBrowserAndFallback(t *testing.T) {
 		t.Fatalf("expected graceful fallback message on stderr, got:\n%s", stderr)
 	}
 }
+
+func TestModelCapabilitiesFromSpec(t *testing.T) {
+	if empty := modelCapabilitiesFromSpec(nil); empty.ContextLimit != 0 || empty.MaxOutput != 0 {
+		t.Fatalf("expected zero capabilities for nil spec, got %+v", empty)
+	}
+	cat := config.NewModelCatalog()
+	ds, ok := cat.Get("deepseek-flash")
+	if !ok {
+		t.Fatal("deepseek-flash missing from catalog")
+	}
+	dsCaps := modelCapabilitiesFromSpec(&ds)
+	if dsCaps.ContextLimit != 1000000 || dsCaps.MaxOutput != 384000 || !dsCaps.RequireReasoningRoundtripWithTools || !dsCaps.IgnoreSamplingParamsWhenThinking || !dsCaps.WireQuirks.OmitPromptCacheKey {
+		t.Fatalf("unexpected deepseek-flash caps: %+v", dsCaps)
+	}
+	if got := dsCaps.EffortWireMap["max"].ReasoningEffort; got != "max" {
+		t.Fatalf("expected max->max wire mapping, got %q", got)
+	}
+	gpt, ok := cat.Get("gpt-5")
+	if !ok {
+		t.Fatal("gpt-5 missing from catalog")
+	}
+	gptCaps := modelCapabilitiesFromSpec(&gpt)
+	if !gptCaps.Pricing.Known || gptCaps.Pricing.InputPerMillion <= 0 {
+		t.Fatalf("expected pricing copied for gpt-5, got %+v", gptCaps.Pricing)
+	}
+}

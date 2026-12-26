@@ -635,6 +635,7 @@ func (a *cliApp) buildDefaultRuntime(ctx context.Context, rc *ResolvedCLIContext
 	if model == "" {
 		model = "gpt-5"
 	}
+	var caps llm.ModelCapabilities
 	if spec, ok := rc.Catalog.Get(model); ok {
 		switch spec.WireAPI {
 		case "anthropic_messages":
@@ -644,6 +645,7 @@ func (a *cliApp) buildDefaultRuntime(ctx context.Context, rc *ResolvedCLIContext
 		default:
 			proto = llm.ProtocolOpenAIChat
 		}
+		caps = modelCapabilitiesFromSpec(&spec)
 	}
 
 	authMode := llm.AuthBearer
@@ -659,6 +661,7 @@ func (a *cliApp) buildDefaultRuntime(ctx context.Context, rc *ResolvedCLIContext
 		BaseURL:      baseURL,
 		APIKey:       apiKey,
 		AuthMode:     authMode,
+		Capabilities: caps,
 		Redactor:     rc.Redactor,
 	})
 	if err != nil {
@@ -711,12 +714,59 @@ func (a *cliApp) buildDefaultRuntime(ctx context.Context, rc *ResolvedCLIContext
 	return gag.Start(ctx, gag.Config{
 		Model:                 model,
 		Protocol:              proto,
+		ModelCapabilities:     caps,
 		WorkspaceDir:          rc.WorkDir,
 		Surface:               "cli",
 		DefaultEffort:         rc.Config.Effort,
 		DefaultMaxTurns:       rc.Flags.MaxTurns,
 		DefaultPermissionMode: rc.Config.PermissionMode,
 	}, opts...)
+}
+
+func modelCapabilitiesFromSpec(spec *config.ModelSpec) llm.ModelCapabilities {
+	if spec == nil {
+		return llm.ModelCapabilities{}
+	}
+	caps := llm.ModelCapabilities{
+		ModelFamily:                        spec.Dialect,
+		TokenizerFamily:                    spec.TokenizerFamily,
+		ContextLimit:                       int64(spec.ContextWindow),
+		MaxOutput:                          spec.MaxOutput,
+		MaxImageBytes:                      int(spec.MaxImageBytes),
+		InputModalities:                    append([]string(nil), spec.InputModalities...),
+		RequireReasoningRoundtripWithTools: spec.RequireReasoningRoundtripTools,
+		IgnoreSamplingParamsWhenThinking:   spec.IgnoreSamplingParamsWhenThink,
+	}
+	if len(spec.EffortWireMap) > 0 {
+		caps.EffortWireMap = make(map[spi.EffortLevel]llm.EffortWireSpec, len(spec.EffortWireMap))
+		for lvl, wire := range spec.EffortWireMap {
+			caps.EffortWireMap[lvl] = llm.EffortWireSpec{
+				ReasoningEffort: wire.ReasoningEffort,
+				AnthropicEffort: wire.OutputEffort,
+				ThinkingType:    wire.ThinkingType,
+				BudgetTokens:    wire.ThinkingBudget,
+			}
+		}
+	}
+	if spec.WireQuirks != nil {
+		caps.WireQuirks = llm.WireQuirks{
+			OmitStreamOptions:      spec.WireQuirks.OmitStreamOptions,
+			OmitPromptCacheKey:     spec.WireQuirks.OmitPromptCacheKey,
+			ExtractInlineThinkTags: spec.WireQuirks.ExtractInlineThinkTags,
+			MaxToolCallIDLen:       spec.WireQuirks.MaxToolCallIDLen,
+		}
+	}
+	if spec.Pricing != nil {
+		caps.Pricing = llm.ModelPricing{
+			InputPerMillion:      spec.Pricing.InputPer1M,
+			OutputPerMillion:     spec.Pricing.OutputPer1M,
+			CacheReadPerMillion:  spec.Pricing.CacheReadPer1M,
+			CacheWritePerMillion: spec.Pricing.CacheWritePer1M,
+			Currency:             spec.Pricing.Currency,
+			Known:                true,
+		}
+	}
+	return caps
 }
 
 // NewRootCmd constructs the complete Cobra command tree for `gag` (and its `g` alias).

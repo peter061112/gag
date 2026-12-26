@@ -1715,3 +1715,37 @@ model = "gpt-5"
 		t.Fatalf("expected embedded secret in non-secret key redacted: %v", v)
 	}
 }
+
+func TestBuiltinCatalogIncludesDeepSeekFlash(t *testing.T) {
+	cat := NewModelCatalog()
+	spec, ok := cat.Get("deepseek-flash")
+	if !ok {
+		t.Fatal("expected deepseek-flash in built-in model catalog")
+	}
+	if spec.WireAPI != "openai_chat" || spec.Dialect != "deepseek" || spec.ContextWindow != 1000000 || spec.MaxOutput != 384000 {
+		t.Fatalf("unexpected deepseek-flash spec: %+v", spec)
+	}
+	if !spec.SupportsVision || !spec.SupportsTools || !spec.SupportsThinking || !spec.RequireReasoningRoundtripTools || !spec.IgnoreSamplingParamsWhenThink {
+		t.Fatalf("unexpected deepseek-flash capabilities: %+v", spec)
+	}
+	for _, tc := range []struct {
+		level string
+		want  string
+	}{
+		{"none", "none"},
+		{"low", "low"},
+		{"medium", "high"},
+		{"high", "high"},
+		{"xhigh", "high"},
+		{"max", "max"},
+		{"ultra", "max"},
+	} {
+		resolved, err := cat.ResolveWireEffort("deepseek-flash", tc.level, nil)
+		if err != nil {
+			t.Fatalf("ResolveWireEffort(deepseek-flash, %s): %v", tc.level, err)
+		}
+		if resolved.Wire.ReasoningEffort != tc.want {
+			t.Fatalf("deepseek-flash effort %s: got %q want %q", tc.level, resolved.Wire.ReasoningEffort, tc.want)
+		}
+	}
+}

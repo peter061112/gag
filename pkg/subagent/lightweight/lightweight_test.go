@@ -1009,7 +1009,7 @@ func TestSubagentThresholdDegradeAndHardBudgets(t *testing.T) {
 		t.Fatalf("WaitBatch(99): %v", err)
 	}
 	if peak.Load() > 2 || clampDisp.Pool().PeakActive() > 2 {
-		t.Fatalf("max_concurrency=99 was not clamped to low=2: peak=%d", peak.Load())
+		t.Fatalf("max_concurrency=99 was not clamped to low=2: peak=%d poolPeak=%d", peak.Load(), clampDisp.Pool().PeakActive())
 	}
 
 	// 3. Hard budgets: max_steps=12, max_tool_calls=32, scaled timeout=50ms, max_tokens.
@@ -2037,5 +2037,44 @@ func TestPoolBudgetGuardLeaseAndLoopCoverage(t *testing.T) {
 	}
 	if _, err := errDisp.WaitBatch(context.Background(), []string{"nonexistent"}); !errors.Is(err, spi.ErrNotFound) {
 		t.Fatalf("WaitBatch missing id: %v", err)
+	}
+}
+
+func TestSubagentPoolPeakActiveNeverExceedsCapacity(t *testing.T) {
+	const capacity = 2
+	pool := NewSubagentPoolWithCapacity(capacity, nil)
+	batch := newBatchLimiter(capacity)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				slot, err := pool.acquireWithBatch(context.Background(), batch, fmt.Sprintf("g-%d-%d", id, i), 1)
+				if err != nil {
+					t.Errorf("acquireWithBatch: %v", err)
+					return
+				}
+				if active := pool.Active(); active > capacity {
+					t.Errorf("pool active %d exceeded capacity %d", active, capacity)
+				}
+				slot.Release()
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	if peak := pool.PeakActive(); peak > capacity {
+		t.Fatalf("pool PeakActive=%d exceeded capacity=%d", peak, capacity)
+	}
+	if bPeak := int(batch.peakActive.Load()); bPeak > capacity {
+		t.Fatalf("batchLimiter peakActive=%d exceeded capacity=%d", bPeak, capacity)
+	}
+	if active := pool.Active(); active != 0 {
+		t.Fatalf("pool Active=%d after all releases, want 0", active)
+	}
+	if bActive := int(batch.active.Load()); bActive != 0 {
+		t.Fatalf("batchLimiter active=%d after all releases, want 0", bActive)
 	}
 }

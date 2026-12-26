@@ -144,8 +144,8 @@ func (p *SubagentPool) acquireRaw(ctx context.Context) error {
 }
 
 func (p *SubagentPool) releaseRaw() {
-	<-p.sem
 	p.active.Add(-1)
+	<-p.sem
 }
 
 // batchLimiter optionally narrows concurrency within a single dispatch batch below pool.Capacity().
@@ -193,8 +193,8 @@ func (b *batchLimiter) release() {
 	if b == nil {
 		return
 	}
-	<-b.sem
 	b.active.Add(-1)
+	<-b.sem
 }
 
 // PoolSlot represents one acquired execution slot in SubagentPool (and optional
