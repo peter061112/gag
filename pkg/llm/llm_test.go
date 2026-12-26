@@ -2040,3 +2040,42 @@ func TestLLMCoverageDeepPaths(t *testing.T) {
 		t.Fatalf("expected context.Canceled from Stream")
 	}
 }
+
+func TestModelCapabilitiesEffectiveMaxOutputCap(t *testing.T) {
+	caps := llm.ModelCapabilities{
+		ContextLimit:     1000000,
+		MaxOutput:        393216,
+		DefaultMaxOutput: 65536,
+		EffortMaxOutput: map[spi.EffortLevel]int{
+			spi.EffortNone:  8192,
+			spi.EffortHigh:  65536,
+			spi.EffortMax:   131072,
+			spi.EffortUltra: 500000, // exceeds MaxOutput -> must clamp to 393216
+		},
+	}
+	for _, tc := range []struct {
+		effort   spi.EffortLevel
+		override int64
+		want     int64
+	}{
+		{spi.EffortNone, 0, 8192},
+		{spi.EffortHigh, 0, 65536},
+		{spi.EffortMax, 0, 131072},
+		{spi.EffortUltra, 0, 393216},
+		{spi.EffortLow, 0, 65536}, // falls back to DefaultMaxOutput
+		{"", 0, 65536},
+		{spi.EffortHigh, 200000, 200000},
+		{spi.EffortHigh, 900000, 393216},
+	} {
+		if got := caps.EffectiveMaxOutputCap(tc.effort, tc.override); got != tc.want {
+			t.Fatalf("EffectiveMaxOutputCap(%q, %d) = %d, want %d", tc.effort, tc.override, got, tc.want)
+		}
+	}
+	var bare llm.ModelCapabilities
+	if got := bare.EffectiveMaxOutputCap(spi.EffortHigh, 0); got != 0 {
+		t.Fatalf("expected 0 on bare capabilities, got %d", got)
+	}
+	if got := bare.EffectiveMaxOutputCap(spi.EffortHigh, 4096); got != 4096 {
+		t.Fatalf("expected override 4096 on bare capabilities, got %d", got)
+	}
+}

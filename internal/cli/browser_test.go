@@ -343,11 +343,17 @@ func TestModelCapabilitiesFromSpec(t *testing.T) {
 		t.Fatal("deepseek-flash missing from catalog")
 	}
 	dsCaps := modelCapabilitiesFromSpec(&ds)
-	if dsCaps.ContextLimit != 1000000 || dsCaps.MaxOutput != 384000 || !dsCaps.RequireReasoningRoundtripWithTools || !dsCaps.IgnoreSamplingParamsWhenThinking || !dsCaps.WireQuirks.OmitPromptCacheKey {
+	if dsCaps.ContextLimit != 1000000 || dsCaps.MaxOutput != 393216 || dsCaps.DefaultMaxOutput != 65536 || !dsCaps.RequireReasoningRoundtripWithTools || !dsCaps.IgnoreSamplingParamsWhenThinking || !dsCaps.WireQuirks.OmitPromptCacheKey {
 		t.Fatalf("unexpected deepseek-flash caps: %+v", dsCaps)
+	}
+	if dsCaps.EffectiveMaxOutputCap("none", 0) != 8192 || dsCaps.EffectiveMaxOutputCap("high", 0) != 65536 || dsCaps.EffectiveMaxOutputCap("max", 0) != 131072 {
+		t.Fatalf("unexpected effort max outputs: %+v", dsCaps.EffortMaxOutput)
 	}
 	if got := dsCaps.EffortWireMap["max"].ReasoningEffort; got != "max" {
 		t.Fatalf("expected max->max wire mapping, got %q", got)
+	}
+	if !dsCaps.Pricing.Known || dsCaps.Pricing.InputPerMillion != 0.30 {
+		t.Fatalf("expected deepseek-flash pricing copied, got %+v", dsCaps.Pricing)
 	}
 	gpt, ok := cat.Get("gpt-5")
 	if !ok {
@@ -356,5 +362,19 @@ func TestModelCapabilitiesFromSpec(t *testing.T) {
 	gptCaps := modelCapabilitiesFromSpec(&gpt)
 	if !gptCaps.Pricing.Known || gptCaps.Pricing.InputPerMillion <= 0 {
 		t.Fatalf("expected pricing copied for gpt-5, got %+v", gptCaps.Pricing)
+	}
+
+	// Verify TUI compact threshold matches real effort-aware ComputePolicy(1M, 393216, O_cfg).
+	// S_buf = floor(0.03 * 1_000_000) = 30_000.
+	rc := &ResolvedCLIContext{Catalog: cat}
+	tNone := computeCompactThresholdForModel(rc, "deepseek-flash", "none", 0)
+	tHigh := computeCompactThresholdForModel(rc, "deepseek-flash", "high", 0)
+	tMax := computeCompactThresholdForModel(rc, "deepseek-flash", "max", 0)
+	if tNone != 817536 || tHigh != 768794 || tMax != 713088 {
+		t.Fatalf("unexpected deepseek-flash compact thresholds: none=%d high=%d max=%d", tNone, tHigh, tMax)
+	}
+	rc.Config.MaxOutputTokens = 393216
+	if tFull := computeCompactThresholdForModel(rc, "deepseek-flash", "high", 0); tFull != 490266 {
+		t.Fatalf("expected full 384K override compact threshold 490266, got %d", tFull)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/peter061112/gag/pkg/compaction"
 	"github.com/peter061112/gag/pkg/events"
 	"github.com/peter061112/gag/pkg/llm"
 	"github.com/peter061112/gag/pkg/policy"
@@ -83,6 +84,7 @@ type Config struct {
 	ProviderName          string
 	Protocol              llm.Protocol
 	ModelCapabilities     llm.ModelCapabilities
+	CompactionOptions     compaction.PolicyOptions
 	BaseSystemPrompt      string
 	WorkspaceDir          string
 	Surface               string

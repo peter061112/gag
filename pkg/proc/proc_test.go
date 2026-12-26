@@ -204,7 +204,8 @@ func TestInteractivePTYWriteControlsResizeAndIdleDetect(t *testing.T) {
 	defer sup.Shutdown(ctx)
 
 	// Pure POSIX shell interactive REPL: emits prompt without newline, evaluates expressions, reports stty size, traps INT without exiting, exits on EOF (Ctrl+D).
-	replScript := `trap 'printf "\nCAUGHT_INT\n>>> "' INT; printf ">>> "; while true; do if IFS= read -r line; then case "$line" in SIZE) stty size;; EXIT) break;; *) echo "OUT:$line";; esac; printf ">>> "; else rc=$?; if [ "$rc" -gt 128 ]; then continue; fi; break; fi; done; echo "BYE"`
+	// Track INT explicitly via got_int=1 because POSIX dash returns 1 (not >128) when SIGINT interrupts read.
+	replScript := `got_int=0; trap 'got_int=1; printf "\nCAUGHT_INT\n>>> "' INT; printf ">>> "; while true; do got_int=0; if IFS= read -r line; then case "$line" in SIZE) stty size;; EXIT) break;; *) echo "OUT:$line";; esac; printf ">>> "; else rc=$?; if [ "$got_int" -eq 1 ] || [ "$rc" -gt 128 ]; then continue; fi; break; fi; done; echo "BYE"`
 	st, err := sup.ExecStart(ctx, StartOptions{
 		ShellCommand: replScript,
 		PTY:          true,

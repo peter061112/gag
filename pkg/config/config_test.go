@@ -1722,11 +1722,41 @@ func TestBuiltinCatalogIncludesDeepSeekFlash(t *testing.T) {
 	if !ok {
 		t.Fatal("expected deepseek-flash in built-in model catalog")
 	}
-	if spec.WireAPI != "openai_chat" || spec.Dialect != "deepseek" || spec.ContextWindow != 1000000 || spec.MaxOutput != 384000 {
+	if spec.WireAPI != "openai_chat" || spec.Dialect != "deepseek" || spec.ContextWindow != 1000000 || spec.MaxOutput != 393216 || spec.DefaultMaxOutput != 65536 {
 		t.Fatalf("unexpected deepseek-flash spec: %+v", spec)
 	}
 	if !spec.SupportsVision || !spec.SupportsTools || !spec.SupportsThinking || !spec.RequireReasoningRoundtripTools || !spec.IgnoreSamplingParamsWhenThink {
 		t.Fatalf("unexpected deepseek-flash capabilities: %+v", spec)
+	}
+	if spec.Pricing == nil || spec.Pricing.InputPer1M != 0.30 || spec.Pricing.OutputPer1M != 1.20 || spec.Pricing.CacheReadPer1M != 0.006 {
+		t.Fatalf("unexpected deepseek-flash pricing: %+v", spec.Pricing)
+	}
+	// Legacy aliases resolve to deepseek-flash.
+	for _, alias := range []string{"deepseek-v4-flash", "deepseek-v4-flash-vision-exp"} {
+		if canon, ok := cat.ResolveCanonicalID(alias); !ok || canon != "deepseek-flash" {
+			t.Fatalf("expected alias %q -> deepseek-flash, got %q ok=%v", alias, canon, ok)
+		}
+	}
+	// Effort-aware official default max output caps + explicit override clamp.
+	for _, tc := range []struct {
+		effort   spi.EffortLevel
+		override int64
+		want     int64
+	}{
+		{spi.EffortNone, 0, 8192},
+		{spi.EffortLow, 0, 65536},
+		{spi.EffortMedium, 0, 65536},
+		{spi.EffortHigh, 0, 65536},
+		{spi.EffortXHigh, 0, 65536},
+		{spi.EffortMax, 0, 131072},
+		{spi.EffortUltra, 0, 131072},
+		{"", 0, 65536},
+		{spi.EffortHigh, 262144, 262144},
+		{spi.EffortHigh, 999999, 393216},
+	} {
+		if got := spec.EffectiveMaxOutputCap(tc.effort, tc.override); got != tc.want {
+			t.Fatalf("EffectiveMaxOutputCap(%q, %d) = %d, want %d", tc.effort, tc.override, got, tc.want)
+		}
 	}
 	for _, tc := range []struct {
 		level string
@@ -1747,5 +1777,70 @@ func TestBuiltinCatalogIncludesDeepSeekFlash(t *testing.T) {
 		if resolved.Wire.ReasoningEffort != tc.want {
 			t.Fatalf("deepseek-flash effort %s: got %q want %q", tc.level, resolved.Wire.ReasoningEffort, tc.want)
 		}
+	}
+
+	// Verify deepseek-v4-pro is also registered with official 1M / 384K limits (non-vision).
+	pro, ok := cat.Get("deepseek-v4-pro")
+	if !ok {
+		t.Fatal("expected deepseek-v4-pro in built-in model catalog")
+	}
+	if pro.ContextWindow != 1000000 || pro.MaxOutput != 393216 || pro.DefaultMaxOutput != 65536 || pro.SupportsVision || pro.Pricing == nil {
+		t.Fatalf("unexpected deepseek-v4-pro spec: %+v", pro)
+	}
+
+	// Verify overlay merge for default_max_output and effort_max_output.
+	defCap := 32768
+	if err := cat.MergeOverlay("deepseek-flash", ModelOverlay{
+		DefaultMaxOutput: &defCap,
+		EffortMaxOutput:  map[spi.EffortLevel]int{spi.EffortHigh: 98304},
+	}); err != nil {
+		t.Fatalf("MergeOverlay deepseek-flash: %v", err)
+	}
+	ovSpec, _ := cat.Get("deepseek-flash")
+	if ovSpec.DefaultMaxOutput != 32768 || ovSpec.EffortMaxOutput[spi.EffortHigh] != 98304 {
+		t.Fatalf("overlay not applied: %+v", ovSpec)
+	}
+	if err := cat.MergeOverlay("deepseek-flash", ModelOverlay{
+		EffortMaxOutput: map[spi.EffortLevel]int{spi.EffortLevel("bogus"): 1024},
+	}); err == nil {
+		t.Fatal("expected error for invalid effort_max_output key")
+	}
+}
+
+func TestMaxOutputTokensConfigPrecedenceAndValidation(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	work := filepath.Join(tmp, "work")
+	cfgPath := filepath.Join(home, ".config", "gag", "config.toml")
+	mustWriteFile(t, cfgPath, "model = \"deepseek-flash\"\nmax_output_tokens = 131072\n", 0o600)
+
+	// 1. File layer sets max_output_tokens.
+	res, err := Load(LoadOptions{WorkDir: work, HomeDir: home, XDGConfigHome: filepath.Join(home, ".config"), SkipSystemConfig: true, Env: map[string]string{}})
+	if err != nil || res.Config.MaxOutputTokens != 131072 {
+		t.Fatalf("file max_output_tokens: got %d err=%v", res.Config.MaxOutputTokens, err)
+	}
+	// 2. Env layer overrides file.
+	resEnv, err := Load(LoadOptions{WorkDir: work, HomeDir: home, XDGConfigHome: filepath.Join(home, ".config"), SkipSystemConfig: true, Env: map[string]string{"GAG_MAX_OUTPUT_TOKENS": "262144"}})
+	if err != nil || resEnv.Config.MaxOutputTokens != 262144 {
+		t.Fatalf("env max_output_tokens: got %d err=%v", resEnv.Config.MaxOutputTokens, err)
+	}
+	// 3. CLI flag overrides env.
+	cliVal := 393216
+	resCLI, err := Load(LoadOptions{WorkDir: work, HomeDir: home, XDGConfigHome: filepath.Join(home, ".config"), SkipSystemConfig: true, Env: map[string]string{"GAG_MAX_OUTPUT_TOKENS": "262144"}, CLI: CLIOverrides{MaxOutputTokens: &cliVal}})
+	if err != nil || resCLI.Config.MaxOutputTokens != 393216 {
+		t.Fatalf("cli max_output_tokens: got %d err=%v", resCLI.Config.MaxOutputTokens, err)
+	}
+	// 4. Negative values fail under strict mode across file, env, and CLI.
+	mustWriteFile(t, cfgPath, "max_output_tokens = -1\n", 0o600)
+	if _, err := Load(LoadOptions{WorkDir: work, HomeDir: home, XDGConfigHome: filepath.Join(home, ".config"), SkipSystemConfig: true, Strict: true, Env: map[string]string{}}); err == nil {
+		t.Fatal("expected strict error for negative file max_output_tokens")
+	}
+	mustWriteFile(t, cfgPath, "model = \"deepseek-flash\"\n", 0o600)
+	if _, err := Load(LoadOptions{WorkDir: work, HomeDir: home, XDGConfigHome: filepath.Join(home, ".config"), SkipSystemConfig: true, Strict: true, Env: map[string]string{"GAG_MAX_OUTPUT_TOKENS": "-5"}}); err == nil {
+		t.Fatal("expected strict error for negative env GAG_MAX_OUTPUT_TOKENS")
+	}
+	negCLI := -10
+	if _, err := Load(LoadOptions{WorkDir: work, HomeDir: home, XDGConfigHome: filepath.Join(home, ".config"), SkipSystemConfig: true, Strict: true, Env: map[string]string{}, CLI: CLIOverrides{MaxOutputTokens: &negCLI}}); err == nil {
+		t.Fatal("expected strict error for negative CLI max_output_tokens")
 	}
 }

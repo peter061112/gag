@@ -693,12 +693,23 @@ func (h *RunHandle) executeReactEngine() (finalText string, stopReason react.Sto
 		}
 	}
 
+	effort := h.input.Effort
+	if effort == "" {
+		effort = h.rt.cfg.DefaultEffort
+	}
+
+	compOpts := h.rt.cfg.CompactionOptions
+	if effCap := h.rt.cfg.ModelCapabilities.EffectiveMaxOutputCap(effort, compOpts.MaxOutputCap); effCap > 0 {
+		compOpts.MaxOutputCap = effCap
+	}
+
 	engCfg := react.EngineConfig{
 		Provider:           runProvider,
 		ProviderName:       h.rt.providerName,
 		Protocol:           h.rt.protocol,
 		Model:              model,
 		ModelCapabilities:  h.rt.cfg.ModelCapabilities,
+		CompactionOptions:  compOpts,
 		BaseSystemPrompt:   h.rt.cfg.BaseSystemPrompt,
 		CapabilityRegistry: h.rt.capabilityRegistry,
 		ToolRegistry:       h.sess.toolRegistry,
@@ -768,11 +779,6 @@ func (h *RunHandle) executeReactEngine() (finalText string, stopReason react.Sto
 	eng, err := react.NewEngine(engCfg)
 	if err != nil {
 		return "", react.StopError, 0, 0, err
-	}
-
-	effort := h.input.Effort
-	if effort == "" {
-		effort = h.rt.cfg.DefaultEffort
 	}
 
 	prompt := h.input.Text

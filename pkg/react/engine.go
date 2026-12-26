@@ -343,8 +343,12 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		if maxOut <= 0 {
 			maxOut = defaultMaxOutput
 		}
+		compOpts := cfg.CompactionOptions
+		if effCap := cfg.ModelCapabilities.EffectiveMaxOutputCap("", compOpts.MaxOutputCap); effCap > 0 {
+			compOpts.MaxOutputCap = effCap
+		}
 		var err error
-		compPol, err = compaction.ComputePolicy(ctxLim, int64(maxOut), cfg.CompactionOptions)
+		compPol, err = compaction.ComputePolicy(ctxLim, int64(maxOut), compOpts)
 		if err != nil {
 			return nil, fmt.Errorf("%w: derive compaction policy: %v", ErrInvalidConfig, err)
 		}
@@ -609,7 +613,11 @@ func (e *Engine) SwitchModel(ctx context.Context, target ModelSwitchTarget) (*Mo
 	if newMaxOut <= 0 {
 		newMaxOut = defaultMaxOutput
 	}
-	newPol, err := compaction.ComputePolicy(newCtx, int64(newMaxOut), e.cfg.CompactionOptions)
+	swCompOpts := e.cfg.CompactionOptions
+	if effCap := target.Capabilities.EffectiveMaxOutputCap("", swCompOpts.MaxOutputCap); effCap > 0 {
+		swCompOpts.MaxOutputCap = effCap
+	}
+	newPol, err := compaction.ComputePolicy(newCtx, int64(newMaxOut), swCompOpts)
 	if err != nil {
 		return nil, fmt.Errorf("react: compute target model compaction policy: %w", err)
 	}

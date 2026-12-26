@@ -2,6 +2,7 @@ package gag
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -205,6 +206,11 @@ func Start(ctx context.Context, cfg Config, opts ...Option) (*Runtime, error) {
 
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
+	comp := ro.compactor
+	if comp == nil {
+		comp = compaction.NewCompactor(compaction.CompactorConfig{})
+	}
+
 	rt := &Runtime{
 		cfg:                c,
 		provider:           ro.provider,
@@ -230,7 +236,7 @@ func Start(ctx context.Context, cfg Config, opts ...Option) (*Runtime, error) {
 		leaseChecker:       ro.leaseChecker,
 		customEventEmitter: ro.customEventEmitter,
 		toolAuthProvider:   ro.toolAuthProvider,
-		compactor:          ro.compactor,
+		compactor:          comp,
 		capabilityRegistry: ro.capabilityRegistry,
 		mcpManager:         ro.mcpManager,
 		blobStore:          ro.blobStore,
@@ -959,4 +965,101 @@ func (r *Runtime) buildCompleteLLMRequest(req CompleteRequest) llm.Request {
 		Capabilities:    &caps,
 		StartedAt:       r.clock(),
 	}
+}
+
+type providerSummarizer struct {
+	provider llm.Provider
+	caps     llm.ModelCapabilities
+}
+
+// NewProviderSummarizer adapts an llm.Provider into a compaction.Summarizer that
+// preserves Fork-Prefix KV-cache reuse (system prompt + history + prompt_cache_key)
+// and disables reasoning effort during fast summary generation.
+func NewProviderSummarizer(provider llm.Provider, caps llm.ModelCapabilities) compaction.Summarizer {
+	return &providerSummarizer{provider: provider, caps: caps}
+}
+
+func (s *providerSummarizer) Summarize(ctx context.Context, req compaction.SummaryRequest) (compaction.SummaryResponse, error) {
+	if s == nil || s.provider == nil {
+		return compaction.SummaryResponse{}, errors.New("gag: nil summarizer provider")
+	}
+	msgs := make([]llm.Message, 0, len(req.History)+1)
+	for _, m := range req.History {
+		parts := make([]llm.ContentPart, 0, len(m.Parts))
+		for _, p := range m.Parts {
+			switch p.Type {
+			case "tool_use":
+				parts = append(parts, llm.ContentPart{Kind: llm.PartKindToolUse, ToolCallID: p.ToolUseID, ToolName: p.ToolName, ToolInput: json.RawMessage(p.ToolInput)})
+			case "tool_result":
+				parts = append(parts, llm.ContentPart{Kind: llm.PartKindToolResult, ToolCallID: p.ToolUseID, ToolName: p.ToolName, ToolResultContent: p.Text, IsError: p.IsError})
+			default:
+				if p.Text != "" {
+					parts = append(parts, llm.ContentPart{Kind: llm.PartKindText, Text: p.Text})
+				}
+			}
+		}
+		if len(parts) > 0 {
+			msgs = append(msgs, llm.Message{Role: m.Role, Content: parts})
+		}
+	}
+	prompt := strings.TrimSpace(req.Instruction)
+	if strings.TrimSpace(req.Focus) != "" {
+		prompt = prompt + "\nFocus: " + strings.TrimSpace(req.Focus)
+	}
+	msgs = append(msgs, llm.Message{
+		Role:    "user",
+		Content: []llm.ContentPart{{Kind: llm.PartKindText, Text: prompt}},
+	})
+	var sysBlocks []llm.SystemBlock
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		sysBlocks = []llm.SystemBlock{{Text: req.SystemPrompt}}
+	}
+	maxTok := int(req.MaxTokens)
+	if maxTok <= 0 {
+		maxTok = 16384
+	}
+	capsCopy := s.caps
+	evCh, err := s.provider.Stream(ctx, llm.Request{
+		Model:           req.Model,
+		SystemBlocks:    sysBlocks,
+		Messages:        msgs,
+		Effort:          spi.EffortNone,
+		MaxOutputTokens: maxTok,
+		PromptCacheKey:  req.PromptCacheKey,
+		Capabilities:    &capsCopy,
+	})
+	if err != nil {
+		return compaction.SummaryResponse{}, err
+	}
+	var out strings.Builder
+	var usage compaction.CanonicalUsage
+	for ev := range evCh {
+		switch ev.Kind {
+		case llm.EventContentDelta:
+			out.WriteString(ev.Delta)
+		case llm.EventUsage:
+			if ev.Usage != nil {
+				usage = compaction.CanonicalUsage{
+					InputTokens:         ev.Usage.InputTokens,
+					OutputTokens:        ev.Usage.OutputTokens,
+					CacheReadTokens:     ev.Usage.CacheReadTokens,
+					CacheCreationTokens: ev.Usage.CacheWriteTokens,
+					CacheKnown:          ev.Usage.CacheKnown,
+				}
+			}
+		case llm.EventError:
+			if ev.Err != nil {
+				return compaction.SummaryResponse{}, ev.Err
+			}
+		}
+	}
+	var cacheRatio float64
+	if totalIn := usage.InputTokens + usage.CacheReadTokens; totalIn > 0 {
+		cacheRatio = float64(usage.CacheReadTokens) / float64(totalIn)
+	}
+	return compaction.SummaryResponse{
+		Summary:        strings.TrimSpace(out.String()),
+		Usage:          usage,
+		CacheReadRatio: cacheRatio,
+	}, nil
 }

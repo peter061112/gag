@@ -162,6 +162,7 @@ type Config struct {
 	Provider             string                    `toml:"provider" json:"provider"`
 	Profile              string                    `toml:"profile" json:"profile"`
 	Model                string                    `toml:"model" json:"model"`
+	MaxOutputTokens      int                       `toml:"max_output_tokens" json:"max_output_tokens,omitempty"`
 	Effort               spi.EffortLevel           `toml:"effort" json:"effort"`
 	UltraMode            bool                      `toml:"ultra_mode" json:"ultra_mode"`
 	PermissionMode       spi.PermissionMode        `toml:"permission_mode" json:"permission_mode"`
@@ -300,8 +301,9 @@ type CLIOverrides struct {
 	BaseURL        string
 	Provider       string
 	Profile        string
-	Model          string
-	Effort         string
+	Model           string
+	MaxOutputTokens *int
+	Effort          string
 	UltraMode      *bool
 	PermissionMode string
 	AuthMode       string

@@ -69,6 +69,8 @@ type ModelSpec struct {
 	InputModalities                []string                       `json:"input_modalities,omitempty" toml:"input_modalities"`
 	ContextWindow                  int                            `json:"max_context,omitempty" toml:"max_context"`
 	MaxOutput                      int                            `json:"max_output,omitempty" toml:"max_output"`
+	DefaultMaxOutput               int                            `json:"default_max_output,omitempty" toml:"default_max_output"`
+	EffortMaxOutput                map[spi.EffortLevel]int        `json:"effort_max_output,omitempty" toml:"effort_max_output"`
 	SupportsVision                 bool                           `json:"supports_vision,omitempty" toml:"supports_vision"`
 	SupportsTools                  bool                           `json:"supports_tools,omitempty" toml:"supports_tools"`
 	SupportsStructuredOutput       bool                           `json:"supports_structured_output,omitempty" toml:"supports_structured_output"`
@@ -95,6 +97,29 @@ func (m ModelSpec) MaxContext() int {
 	return m.ContextWindow
 }
 
+// EffectiveMaxOutputCap resolves the effective per-turn output cap O_cfg for this model
+// given an active reasoning effort and an optional user override (<=0 means use model default).
+func (m ModelSpec) EffectiveMaxOutputCap(effort spi.EffortLevel, override int64) int64 {
+	clamp := func(v int64) int64 {
+		if m.MaxOutput > 0 && v > int64(m.MaxOutput) {
+			return int64(m.MaxOutput)
+		}
+		return v
+	}
+	if override > 0 {
+		return clamp(override)
+	}
+	if len(m.EffortMaxOutput) > 0 && effort != "" {
+		if capTok, ok := m.EffortMaxOutput[effort]; ok && capTok > 0 {
+			return clamp(int64(capTok))
+		}
+	}
+	if m.DefaultMaxOutput > 0 {
+		return clamp(int64(m.DefaultMaxOutput))
+	}
+	return 0
+}
+
 // SupportsModality reports whether the model accepts the given input modality (e.g. "text", "image", "pdf").
 func (m ModelSpec) SupportsModality(modality string) bool {
 	want := strings.ToLower(strings.TrimSpace(modality))
@@ -115,6 +140,9 @@ func (m ModelSpec) Clone() ModelSpec {
 	cp.Aliases = slices.Clone(m.Aliases)
 	cp.InputModalities = slices.Clone(m.InputModalities)
 	cp.EffortLevels = slices.Clone(m.EffortLevels)
+	if m.EffortMaxOutput != nil {
+		cp.EffortMaxOutput = maps.Clone(m.EffortMaxOutput)
+	}
 	if m.EffortWireMap != nil {
 		cp.EffortWireMap = make(map[spi.EffortLevel]WireEffort, len(m.EffortWireMap))
 		for k, v := range m.EffortWireMap {
@@ -149,6 +177,8 @@ type ModelOverlay struct {
 	ContextWindow                  *int                           `json:"context_window,omitempty" toml:"context_window"`
 	MaxContext                     *int                           `json:"max_context,omitempty" toml:"max_context"`
 	MaxOutput                      *int                           `json:"max_output,omitempty" toml:"max_output"`
+	DefaultMaxOutput               *int                           `json:"default_max_output,omitempty" toml:"default_max_output"`
+	EffortMaxOutput                map[spi.EffortLevel]int        `json:"effort_max_output,omitempty" toml:"effort_max_output"`
 	SupportsVision                 *bool                          `json:"supports_vision,omitempty" toml:"supports_vision"`
 	SupportsTools                  *bool                          `json:"supports_tools,omitempty" toml:"supports_tools"`
 	SupportsStructuredOutput       *bool                          `json:"supports_structured_output,omitempty" toml:"supports_structured_output"`
@@ -350,9 +380,20 @@ func builtinModels() []ModelSpec {
 			ID:                             "deepseek-flash",
 			WireAPI:                        "openai_chat",
 			Dialect:                        "deepseek",
+			Aliases:                        []string{"deepseek-v4-flash", "deepseek-v4-flash-vision-exp"},
 			InputModalities:                []string{"text", "image"},
 			ContextWindow:                  1000000,
-			MaxOutput:                      384000,
+			MaxOutput:                      393216, // Official DeepSeek 384K = 384 * 1024 hard API ceiling.
+			DefaultMaxOutput:               65536,  // Official DeepSeek thinking-mode default 64K.
+			EffortMaxOutput: map[spi.EffortLevel]int{
+				spi.EffortNone:   8192,   // Official non-thinking default 8K.
+				spi.EffortLow:    65536,  // Official thinking default 64K.
+				spi.EffortMedium: 65536,  // Maps to high (64K).
+				spi.EffortHigh:   65536,  // Official thinking default 64K.
+				spi.EffortXHigh:  65536,  // Maps to high (64K).
+				spi.EffortMax:    131072, // Official max-effort default 128K.
+				spi.EffortUltra:  131072, // Maps to max (128K).
+			},
 			SupportsVision:                 true,
 			SupportsTools:                  true,
 			SupportsStructuredOutput:       true,
@@ -374,6 +415,63 @@ func builtinModels() []ModelSpec {
 				spi.EffortXHigh:  {ReasoningEffort: "high", ThinkingType: "enabled"},
 				spi.EffortMax:    {ReasoningEffort: "max", ThinkingType: "enabled"},
 				spi.EffortUltra:  {ReasoningEffort: "max", ThinkingType: "enabled"},
+			},
+			Pricing: &ModelPricing{
+				Currency:       "USD",
+				InputPer1M:     0.30,
+				OutputPer1M:    1.20,
+				CacheReadPer1M: 0.006,
+			},
+			WireQuirks: &WireQuirks{
+				DeepSeekEmptyThinking:  true,
+				ExtractInlineThinkTags: true,
+				OmitPromptCacheKey:     true,
+				MaxToolCallIDLen:       40,
+			},
+		},
+		{
+			ID:                             "deepseek-v4-pro",
+			WireAPI:                        "openai_chat",
+			Dialect:                        "deepseek",
+			InputModalities:                []string{"text"},
+			ContextWindow:                  1000000,
+			MaxOutput:                      393216, // Official DeepSeek 384K = 384 * 1024 hard API ceiling.
+			DefaultMaxOutput:               65536,  // Official DeepSeek thinking-mode default 64K.
+			EffortMaxOutput: map[spi.EffortLevel]int{
+				spi.EffortNone:   8192,
+				spi.EffortLow:    65536,
+				spi.EffortMedium: 65536,
+				spi.EffortHigh:   65536,
+				spi.EffortXHigh:  65536,
+				spi.EffortMax:    131072,
+				spi.EffortUltra:  131072,
+			},
+			SupportsVision:                 false,
+			SupportsTools:                  true,
+			SupportsStructuredOutput:       true,
+			SupportsThinking:               true,
+			Supports1M:                     true,
+			Prefer1M:                       true,
+			TokenizerFamily:                "deepseek",
+			InterleavedReasoningField:      "reasoning_content",
+			RequireReasoningRoundtripTools: true,
+			IgnoreSamplingParamsWhenThink:  true,
+			EffortLevels:                   allEfforts,
+			DefaultEffort:                  spi.EffortHigh,
+			EffortWireMap: map[spi.EffortLevel]WireEffort{
+				spi.EffortNone:   {ReasoningEffort: "none", ThinkingType: "disabled"},
+				spi.EffortLow:    {ReasoningEffort: "low", ThinkingType: "enabled"},
+				spi.EffortMedium: {ReasoningEffort: "high", ThinkingType: "enabled"},
+				spi.EffortHigh:   {ReasoningEffort: "high", ThinkingType: "enabled"},
+				spi.EffortXHigh:  {ReasoningEffort: "high", ThinkingType: "enabled"},
+				spi.EffortMax:    {ReasoningEffort: "max", ThinkingType: "enabled"},
+				spi.EffortUltra:  {ReasoningEffort: "max", ThinkingType: "enabled"},
+			},
+			Pricing: &ModelPricing{
+				Currency:       "USD",
+				InputPer1M:     1.32,
+				OutputPer1M:    3.96,
+				CacheReadPer1M: 0.044,
 			},
 			WireQuirks: &WireQuirks{
 				DeepSeekEmptyThinking:  true,
@@ -567,6 +665,20 @@ func (c *ModelCatalog) MergeOverlay(modelID string, ov ModelOverlay) error {
 	}
 	if ov.MaxOutput != nil {
 		cur.MaxOutput = *ov.MaxOutput
+	}
+	if ov.DefaultMaxOutput != nil {
+		cur.DefaultMaxOutput = *ov.DefaultMaxOutput
+	}
+	if len(ov.EffortMaxOutput) > 0 {
+		if cur.EffortMaxOutput == nil {
+			cur.EffortMaxOutput = make(map[spi.EffortLevel]int, len(ov.EffortMaxOutput))
+		}
+		for lvl, capTok := range ov.EffortMaxOutput {
+			if !lvl.Valid() {
+				return fmt.Errorf("%w: effort_max_output key %q on model %q", ErrUnsupportedEffort, lvl, id)
+			}
+			cur.EffortMaxOutput[lvl] = capTok
+		}
 	}
 	if ov.SupportsVision != nil {
 		cur.SupportsVision = *ov.SupportsVision

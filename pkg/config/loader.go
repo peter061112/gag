@@ -33,6 +33,7 @@ type rawFileConfig struct {
 	Provider             *string                   `toml:"provider"`
 	Profile              *string                   `toml:"profile"`
 	Model                *string                   `toml:"model"`
+	MaxOutputTokens      *int                      `toml:"max_output_tokens"`
 	Effort               *string                   `toml:"effort"`
 	UltraMode            *bool                     `toml:"ultra_mode"`
 	PermissionMode       *string                   `toml:"permission_mode"`
@@ -384,6 +385,7 @@ func seedBuiltinProvenance(res *LoadResult) {
 	set("provider", c.Provider)
 	set("profile", c.Profile)
 	set("model", c.Model)
+	set("max_output_tokens", c.MaxOutputTokens)
 	set("effort", string(c.Effort))
 	set("ultra_mode", c.UltraMode)
 	set("permission_mode", string(c.PermissionMode))
@@ -543,6 +545,14 @@ func applyFileLayer(res *LoadResult, lf parsedLayerFile, envLookup func(string) 
 	if raw.Model != nil {
 		res.Config.Model = strings.TrimSpace(*raw.Model)
 		setProv("model", res.Config.Model)
+	}
+	if raw.MaxOutputTokens != nil {
+		if *raw.MaxOutputTokens < 0 {
+			addInvalidValueDiag(res, lf.layer, "max_output_tokens", lf.path, lookupTOMLLine(lf.lineMap, "max_output_tokens"), "must be non-negative", recordFatal)
+		} else {
+			res.Config.MaxOutputTokens = *raw.MaxOutputTokens
+			setProv("max_output_tokens", *raw.MaxOutputTokens)
+		}
 	}
 	if raw.Effort != nil {
 		applyEffortValue(res, *raw.Effort, lf.layer, lf.path, lookupTOMLLine(lf.lineMap, "effort"), recordFatal)
@@ -1111,6 +1121,15 @@ func applyEnvLayer(res *LoadResult, envLookup func(string) (string, bool), recor
 		res.Config.Model = strings.TrimSpace(v)
 		setEnvProv("model", "GAG_MODEL", res.Config.Model)
 	}
+	if v, ok := envLookup("GAG_MAX_OUTPUT_TOKENS"); ok && strings.TrimSpace(v) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 0 {
+			addInvalidValueDiag(res, LayerEnv, "max_output_tokens", "env:GAG_MAX_OUTPUT_TOKENS", 0, "must be a non-negative integer", recordFatal)
+		} else {
+			res.Config.MaxOutputTokens = n
+			setEnvProv("max_output_tokens", "GAG_MAX_OUTPUT_TOKENS", n)
+		}
+	}
 	if v, ok := envLookup("GAG_EFFORT"); ok && strings.TrimSpace(v) != "" {
 		applied = true
 		applyEffortValue(res, v, LayerEnv, "env:GAG_EFFORT", 0, recordFatal)
@@ -1194,6 +1213,14 @@ func applyCLILayer(res *LoadResult, cli CLIOverrides, recordFatal func(error)) b
 	if strings.TrimSpace(cli.Model) != "" {
 		res.Config.Model = strings.TrimSpace(cli.Model)
 		setCLI("model", "--model", res.Config.Model)
+	}
+	if cli.MaxOutputTokens != nil {
+		if *cli.MaxOutputTokens < 0 {
+			addInvalidValueDiag(res, LayerCLIFlag, "max_output_tokens", "cli:--max-output-tokens", 0, "must be non-negative", recordFatal)
+		} else {
+			res.Config.MaxOutputTokens = *cli.MaxOutputTokens
+			setCLI("max_output_tokens", "--max-output-tokens", *cli.MaxOutputTokens)
+		}
 	}
 	if strings.TrimSpace(cli.Effort) != "" {
 		applied = true

@@ -384,7 +384,7 @@ func NewTUIModel(opts TUIOptions) *TUIModel {
 		}
 	}
 
-	compactT := computeCompactThreshold(ctxLimit)
+	compactT := computeCompactThresholdForModel(opts.ResolvedCtx, modelName, effort, ctxLimit)
 	prefixHash := ""
 	if opts.Session != nil {
 		res := opts.Session.Resources()
@@ -441,6 +441,38 @@ func computeCompactThreshold(ctxLimit int64) int64 {
 	pol, err := compaction.ComputePolicy(ctxLimit, 16_384, compaction.PolicyOptions{})
 	if err != nil || pol.TCompact <= 0 {
 		return int64(float64(ctxLimit) * 0.78)
+	}
+	return pol.TCompact
+}
+
+func computeCompactThresholdForModel(rc *ResolvedCLIContext, modelName string, effort spi.EffortLevel, fallbackCtx int64) int64 {
+	ctxLimit := fallbackCtx
+	maxOut := int64(16_384)
+	var override int64
+	if rc != nil {
+		override = int64(rc.Config.MaxOutputTokens)
+	}
+	var oCfg int64
+	if rc != nil && rc.Catalog != nil {
+		if spec, ok := rc.Catalog.Get(modelName); ok {
+			if spec.ContextWindow > 0 {
+				ctxLimit = int64(spec.ContextWindow)
+			}
+			if spec.MaxOutput > 0 {
+				maxOut = int64(spec.MaxOutput)
+			}
+			oCfg = spec.EffectiveMaxOutputCap(effort, override)
+		}
+	}
+	if oCfg <= 0 && override > 0 {
+		oCfg = override
+	}
+	if ctxLimit <= 0 {
+		ctxLimit = gag.DefaultContextWindowLimit
+	}
+	pol, err := compaction.ComputePolicy(ctxLimit, maxOut, compaction.PolicyOptions{MaxOutputCap: oCfg})
+	if err != nil || pol.TCompact <= 0 {
+		return computeCompactThreshold(ctxLimit)
 	}
 	return pol.TCompact
 }
@@ -596,7 +628,7 @@ func (m *TUIModel) applyWireEvent(ev TUIEventMsg) {
 		if u.CompactThreshold > 0 {
 			m.ContextCompactT = u.CompactThreshold
 		} else if m.ContextLimit > 0 {
-			m.ContextCompactT = computeCompactThreshold(m.ContextLimit)
+			m.ContextCompactT = computeCompactThresholdForModel(m.rc, m.Model, m.Effort, m.ContextLimit)
 		}
 		m.CacheKnown = u.CacheKnown
 		m.CacheHitRatio = u.CacheHitRatio
@@ -1336,7 +1368,7 @@ func (m *TUIModel) ExecuteSlashCommand(raw string) (string, string, bool) {
 				m.Model = canon
 				if spec, ok2 := m.rc.Catalog.Get(canon); ok2 && spec.ContextWindow > 0 {
 					m.ContextLimit = int64(spec.ContextWindow)
-					m.ContextCompactT = computeCompactThreshold(m.ContextLimit)
+					m.ContextCompactT = computeCompactThresholdForModel(m.rc, canon, m.Effort, m.ContextLimit)
 				}
 				return fmt.Sprintf("switched model to %s", m.Model), "", false
 			}
@@ -1363,6 +1395,7 @@ func (m *TUIModel) ExecuteSlashCommand(raw string) (string, string, bool) {
 		}
 		m.Effort = lvl
 		m.UltraMode = ultra
+		m.ContextCompactT = computeCompactThresholdForModel(m.rc, m.Model, m.Effort, m.ContextLimit)
 		return fmt.Sprintf("effort set to %s", m.effortLabel()), "", false
 
 	case "mode":

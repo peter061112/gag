@@ -689,7 +689,11 @@ func (s *Session) Compact(ctx context.Context, focus string) (CompactionStats, e
 	if maxOut <= 0 {
 		maxOut = 16_384
 	}
-	pol, err := compaction.ComputePolicy(ctxLimit, maxOut, compaction.PolicyOptions{})
+	compOpts := s.rt.cfg.CompactionOptions
+	if effCap := s.rt.cfg.ModelCapabilities.EffectiveMaxOutputCap(s.rt.cfg.DefaultEffort, compOpts.MaxOutputCap); effCap > 0 {
+		compOpts.MaxOutputCap = effCap
+	}
+	pol, err := compaction.ComputePolicy(ctxLimit, maxOut, compOpts)
 	if err != nil {
 		return CompactionStats{}, err
 	}

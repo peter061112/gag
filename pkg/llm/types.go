@@ -154,6 +154,8 @@ type ModelCapabilities struct {
 	TokenizerFamily                    string                             `json:"tokenizer_family,omitempty"`
 	ContextLimit                       int64                              `json:"context_limit,omitempty"`
 	MaxOutput                          int                                `json:"max_output,omitempty"`
+	DefaultMaxOutput                   int                                `json:"default_max_output,omitempty"`
+	EffortMaxOutput                    map[spi.EffortLevel]int            `json:"effort_max_output,omitempty"`
 	MaxImageBytes                      int                                `json:"max_image_bytes,omitempty"`
 	MaxPDFBytes                        int                                `json:"max_pdf_bytes,omitempty"`
 	InputModalities                    []string                           `json:"input_modalities,omitempty"`
@@ -162,6 +164,32 @@ type ModelCapabilities struct {
 	EffortWireMap                      map[spi.EffortLevel]EffortWireSpec `json:"effort_wire_map,omitempty"`
 	Pricing                            ModelPricing                       `json:"pricing,omitempty"`
 	WireQuirks                         WireQuirks                         `json:"wire_quirks,omitempty"`
+}
+
+// EffectiveMaxOutputCap resolves the effective per-turn output budget cap O_cfg:
+//  1. Explicit positive override (e.g. max_output_tokens config/flag), clamped to MaxOutput when MaxOutput > 0.
+//  2. Effort-specific default cap in EffortMaxOutput (e.g. none=8K, high=64K, max=128K).
+//  3. Model DefaultMaxOutput (if configured).
+//  4. 0 (caller falls back to MaxOutput).
+func (c ModelCapabilities) EffectiveMaxOutputCap(effort spi.EffortLevel, override int64) int64 {
+	clamp := func(v int64) int64 {
+		if c.MaxOutput > 0 && v > int64(c.MaxOutput) {
+			return int64(c.MaxOutput)
+		}
+		return v
+	}
+	if override > 0 {
+		return clamp(override)
+	}
+	if len(c.EffortMaxOutput) > 0 && effort != "" {
+		if capTok, ok := c.EffortMaxOutput[effort]; ok && capTok > 0 {
+			return clamp(int64(capTok))
+		}
+	}
+	if c.DefaultMaxOutput > 0 {
+		return clamp(int64(c.DefaultMaxOutput))
+	}
+	return 0
 }
 
 // Request is the canonical outbound LLM request accepted by all Provider implementations.

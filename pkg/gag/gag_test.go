@@ -2353,3 +2353,119 @@ func TestGagAdditionalCoverageOptionsStoreTypedAndEdges(t *testing.T) {
 
 	_ = rt.Shutdown(ctx)
 }
+
+func TestEffortAwareMaxOutputAndProviderSummarizer(t *testing.T) {
+	ctx := context.Background()
+	dsCaps := llm.ModelCapabilities{
+		ModelFamily:      "deepseek",
+		TokenizerFamily:  "deepseek",
+		ContextLimit:     1000000,
+		MaxOutput:        393216,
+		DefaultMaxOutput: 65536,
+		EffortMaxOutput: map[spi.EffortLevel]int{
+			spi.EffortNone:   8192,
+			spi.EffortLow:    65536,
+			spi.EffortMedium: 65536,
+			spi.EffortHigh:   65536,
+			spi.EffortMax:    131072,
+		},
+	}
+
+	var seenMaxTokens []int
+	captureProv := &capturingMaxTokensProvider{onReq: func(req llm.Request) {
+		seenMaxTokens = append(seenMaxTokens, req.MaxOutputTokens)
+	}}
+
+	rt, err := gag.Start(ctx, gag.Config{
+		Model:             "deepseek-flash",
+		ModelCapabilities: dsCaps,
+		DefaultEffort:     spi.EffortHigh,
+	}, gag.WithProvider(captureProv))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = rt.Shutdown(ctx) }()
+
+	sess, err := rt.CreateSession(ctx, gag.SessionSpec{Title: "DeepSeek Limits"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for _, eff := range []spi.EffortLevel{"", spi.EffortMax, spi.EffortNone} {
+		rh, err := sess.StartRun(ctx, gag.PromptInput{Text: "ping", Effort: eff})
+		if err != nil {
+			t.Fatalf("StartRun(%q): %v", eff, err)
+		}
+		if _, err := rh.Wait(ctx); err != nil {
+			t.Fatalf("Wait(%q): %v", eff, err)
+		}
+	}
+	want := []int{65536, 131072, 8192}
+	if len(seenMaxTokens) != len(want) {
+		t.Fatalf("seen max_tokens=%v want %v", seenMaxTokens, want)
+	}
+	for i := range want {
+		if seenMaxTokens[i] != want[i] {
+			t.Fatalf("turn %d max_tokens=%d want %d (all=%v)", i, seenMaxTokens[i], want[i], seenMaxTokens)
+		}
+	}
+
+	// Verify NewProviderSummarizer happy path (with tool_use + tool_result + focus + cache ratio) and error paths.
+	sum := gag.NewProviderSummarizer(captureProv, dsCaps)
+	res, err := sum.Summarize(ctx, compaction.SummaryRequest{
+		Model:          "deepseek-flash",
+		SystemPrompt:   "sys",
+		PromptCacheKey: "pk-1",
+		Instruction:    "summarize",
+		Focus:          "keep constraints",
+		History: []compaction.Message{
+			{Role: "user", Parts: []compaction.ContentPart{{Type: "text", Text: "hello"}}},
+			{Role: "assistant", Parts: []compaction.ContentPart{{Type: "tool_use", ToolUseID: "tc1", ToolName: "ls", ToolInput: `{}`}}},
+			{Role: "tool", Parts: []compaction.ContentPart{{Type: "tool_result", ToolUseID: "tc1", ToolName: "ls", Text: "ok"}}},
+		},
+	})
+	if err != nil || res.Summary != "ok" || res.CacheReadRatio <= 0 {
+		t.Fatalf("Summarize unexpected result: %+v err=%v", res, err)
+	}
+	if _, err := gag.NewProviderSummarizer(nil, dsCaps).Summarize(ctx, compaction.SummaryRequest{}); err == nil {
+		t.Fatal("expected error for nil summarizer provider")
+	}
+	errProv := &capturingMaxTokensProvider{streamErr: errors.New("boom")}
+	if _, err := gag.NewProviderSummarizer(errProv, dsCaps).Summarize(ctx, compaction.SummaryRequest{Model: "deepseek-flash", Instruction: "s"}); err == nil {
+		t.Fatal("expected stream error propagated")
+	}
+	inBandErrProv := &capturingMaxTokensProvider{inBandErr: errors.New("mid-err")}
+	if _, err := gag.NewProviderSummarizer(inBandErrProv, dsCaps).Summarize(ctx, compaction.SummaryRequest{Model: "deepseek-flash", Instruction: "s"}); err == nil {
+		t.Fatal("expected in-band error propagated")
+	}
+}
+
+type capturingMaxTokensProvider struct {
+	llm.Provider
+	onReq     func(llm.Request)
+	streamErr error
+	inBandErr error
+}
+
+func (p *capturingMaxTokensProvider) CountTokens(_ context.Context, _ llm.Request) (int64, error) {
+	return 10, nil
+}
+
+func (p *capturingMaxTokensProvider) Stream(_ context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
+	if p.onReq != nil {
+		p.onReq(req)
+	}
+	if p.streamErr != nil {
+		return nil, p.streamErr
+	}
+	ch := make(chan llm.StreamEvent, 4)
+	if p.inBandErr != nil {
+		ch <- llm.StreamEvent{Kind: llm.EventError, Err: p.inBandErr}
+		close(ch)
+		return ch, nil
+	}
+	ch <- llm.StreamEvent{Kind: llm.EventContentDelta, Delta: "ok"}
+	ch <- llm.StreamEvent{Kind: llm.EventUsage, Usage: &llm.CanonicalUsage{InputTokens: 100, CacheReadTokens: 80, OutputTokens: 5, TotalTokens: 105}}
+	ch <- llm.StreamEvent{Kind: llm.EventDone, StopReason: llm.StopReasonEndTurn}
+	close(ch)
+	return ch, nil
+}

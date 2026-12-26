@@ -22,6 +22,7 @@ import (
 	"github.com/peter061112/gag/internal/upgrade"
 	"github.com/peter061112/gag/pkg/auth"
 	"github.com/peter061112/gag/pkg/channel"
+	"github.com/peter061112/gag/pkg/compaction"
 	"github.com/peter061112/gag/pkg/config"
 	"github.com/peter061112/gag/pkg/gag"
 	"github.com/peter061112/gag/pkg/hooks"
@@ -208,6 +209,7 @@ type Dependencies struct {
 type GlobalFlags struct {
 	Print              bool
 	Model              string
+	MaxOutputTokens    int
 	Effort             string
 	PermissionMode     string
 	Profile            string
@@ -388,6 +390,10 @@ func (a *cliApp) buildLoadOptions(strict bool) config.LoadOptions {
 		Model:          strings.TrimSpace(a.flags.Model),
 		Effort:         strings.TrimSpace(a.flags.Effort),
 		PermissionMode: strings.TrimSpace(a.flags.PermissionMode),
+	}
+	if a.flags.MaxOutputTokens > 0 {
+		v := a.flags.MaxOutputTokens
+		cliOverrides.MaxOutputTokens = &v
 	}
 
 	return config.LoadOptions{
@@ -688,12 +694,22 @@ func (a *cliApp) buildDefaultRuntime(ctx context.Context, rc *ResolvedCLIContext
 		return nil, err
 	}
 
+	var spiller compaction.ArtifactSpiller
+	if !ephemeral && strings.TrimSpace(rc.StateDir) != "" {
+		spiller = &compaction.FileSpiller{Dir: filepath.Join(rc.StateDir, "spill")}
+	}
+	defaultCompactor := compaction.NewCompactor(compaction.CompactorConfig{
+		Summarizer: gag.NewProviderSummarizer(client, caps),
+		Spiller:    spiller,
+	})
+
 	var opts []gag.Option
 	opts = append(opts,
 		gag.WithProvider(client),
 		gag.WithWorkspace(ws),
 		gag.WithPolicy(polEngine),
 		gag.WithRedactor(rc.Redactor),
+		gag.WithCompactor(defaultCompactor),
 	)
 	if ic := buildCLIInterceptors(rc.AppendSystemPrompt); ic != nil {
 		opts = append(opts, gag.WithInterceptors(ic))
@@ -715,6 +731,7 @@ func (a *cliApp) buildDefaultRuntime(ctx context.Context, rc *ResolvedCLIContext
 		Model:                 model,
 		Protocol:              proto,
 		ModelCapabilities:     caps,
+		CompactionOptions:     compaction.PolicyOptions{MaxOutputCap: int64(rc.Config.MaxOutputTokens)},
 		WorkspaceDir:          rc.WorkDir,
 		Surface:               "cli",
 		DefaultEffort:         rc.Config.Effort,
@@ -732,10 +749,17 @@ func modelCapabilitiesFromSpec(spec *config.ModelSpec) llm.ModelCapabilities {
 		TokenizerFamily:                    spec.TokenizerFamily,
 		ContextLimit:                       int64(spec.ContextWindow),
 		MaxOutput:                          spec.MaxOutput,
+		DefaultMaxOutput:                   spec.DefaultMaxOutput,
 		MaxImageBytes:                      int(spec.MaxImageBytes),
 		InputModalities:                    append([]string(nil), spec.InputModalities...),
 		RequireReasoningRoundtripWithTools: spec.RequireReasoningRoundtripTools,
 		IgnoreSamplingParamsWhenThinking:   spec.IgnoreSamplingParamsWhenThink,
+	}
+	if len(spec.EffortMaxOutput) > 0 {
+		caps.EffortMaxOutput = make(map[spi.EffortLevel]int, len(spec.EffortMaxOutput))
+		for lvl, capTok := range spec.EffortMaxOutput {
+			caps.EffortMaxOutput[lvl] = capTok
+		}
 	}
 	if len(spec.EffortWireMap) > 0 {
 		caps.EffortWireMap = make(map[spi.EffortLevel]llm.EffortWireSpec, len(spec.EffortWireMap))
@@ -794,6 +818,7 @@ func NewRootCmd(ctx context.Context, ioStreams IOStreams, deps Dependencies) *co
 	pf := rootCmd.PersistentFlags()
 	pf.BoolVarP(&app.flags.Print, "print", "p", false, "headless single-shot execution printing output directly to stdout")
 	pf.StringVar(&app.flags.Model, "model", "", "model ID or alias")
+	pf.IntVar(&app.flags.MaxOutputTokens, "max-output-tokens", 0, "override per-turn max output tokens (0 = use model effort-aware default)")
 	pf.StringVar(&app.flags.Effort, "effort", "", "reasoning effort tier (none|low|medium|high|xhigh|max|ultra, optional +ultra)")
 	pf.StringVar(&app.flags.PermissionMode, "permission-mode", "", "permission mode (read-only|plan|workspace-write|auto|danger-full-access|bypassPermissions)")
 	pf.StringVar(&app.flags.Profile, "profile", "", "named configuration profile")
