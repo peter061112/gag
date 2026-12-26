@@ -689,10 +689,17 @@ func TestMCPServerBusinessAndOrchestrationToolsSSEResume(t *testing.T) {
 	// Connect official go-sdk client to /mcp.
 	var receivedMsgs []string
 	var msgMu sync.Mutex
+	allMsgsCh := make(chan struct{}, 1)
 	sdkClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "official-sdk-client", Version: "1.0.0"}, &sdkmcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, req *sdkmcp.ProgressNotificationClientRequest) {
 			msgMu.Lock()
 			receivedMsgs = append(receivedMsgs, req.Params.Message)
+			if len(receivedMsgs) == 3 {
+				select {
+				case allMsgsCh <- struct{}{}:
+				default:
+				}
+			}
 			msgMu.Unlock()
 		},
 	})
@@ -776,6 +783,12 @@ func TestMCPServerBusinessAndOrchestrationToolsSSEResume(t *testing.T) {
 	}
 	if tc, ok := replayRes.Content[0].(*sdkmcp.TextContent); !ok || tc.Text != "replay-ok" {
 		t.Fatalf("unexpected replay result: %+v", replayRes.Content)
+	}
+	// ProgressNotificationHandler runs asynchronously relative to CallTool's response return;
+	// wait briefly for all 3 replayed progress notifications to finish delivery.
+	select {
+	case <-allMsgsCh:
+	case <-time.After(time.Second):
 	}
 	msgMu.Lock()
 	gotSeq := strings.Join(receivedMsgs, ",")
