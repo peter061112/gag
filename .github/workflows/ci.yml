@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go Test (full & noembedui)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Vet (full & noembedui)
+        run: |
+          go vet ./...
+          go vet -tags noembedui ./...
+
+      - name: Test full variant
+        run: go test -race -count=1 -timeout=30s -coverprofile=coverage-full.out ./...
+
+      - name: Test headless noembedui variant
+        run: go test -race -tags noembedui -count=1 -timeout=30s -coverprofile=coverage-noembedui.out ./...
+
+      - name: Build and smoke-test both variants
+        run: |
+          go build -trimpath -o /tmp/gag-full ./cmd/gag
+          /tmp/gag-full --version
+          /tmp/gag-full version --json
+          /tmp/gag-full sleep 10ms
+          go build -trimpath -tags noembedui -o /tmp/gag-headless ./cmd/gag
+          /tmp/gag-headless --version
+          /tmp/gag-headless version --json
+
+  reproducible-build:
+    name: Reproducible 5-Platform Build & ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Lint shell scripts
+        run: shellcheck scripts/build.sh scripts/install.sh
+
+      - name: Verify byte-identical SHA256SUMS across two builds
+        run: |
+          ./scripts/build.sh --version 0.2.0-ci --commit "${GITHUB_SHA::12}" --out-dir /tmp/build-a
+          ./scripts/build.sh --version 0.2.0-ci --commit "${GITHUB_SHA::12}" --out-dir /tmp/build-b
+          diff -u /tmp/build-a/SHA256SUMS /tmp/build-b/SHA256SUMS
+          cat /tmp/build-a/SHA256SUMS
+
+  docker-smoke:
+    name: Minimal Scratch Image (<20 MiB noembedui)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build headless scratch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: gag:ci-noembedui
+          build-args: |
+            BUILD_TAGS=noembedui
+            VERSION=0.2.0-ci
+            REVISION=${{ github.sha }}
+
+      - name: Verify image size, user, labels, and runtime
+        run: |
+          size_bytes="$(docker image inspect gag:ci-noembedui --format '{{.Size}}')"
+          echo "Image size: ${size_bytes} bytes"
+          test "${size_bytes}" -lt 20971520
+          user="$(docker image inspect gag:ci-noembedui --format '{{.Config.User}}')"
+          test "${user}" = "65532:65532"
+          docker run --rm gag:ci-noembedui --version
+          docker run --rm gag:ci-noembedui sleep 10ms
+
+  web-ci:
+    name: Web UI (@gag/ui) Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production bundles
+        run: npm run build

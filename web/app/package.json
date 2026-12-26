@@ -1,0 +1,20 @@
+{
+  "name": "@gag/web-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Vite React 19 Light-Only agent workbench for gag serve",
+  "dependencies": {
+    "@gag/ui": "*",
+    "@gag/ui-core": "*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "vite build",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  }
+}

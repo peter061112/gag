@@ -1,0 +1,218 @@
+/*
+ * Standalone GAG workbench application styles.
+ * Strictly Light-Only (color-scheme: light), zero bare hex colors,
+ * container-driven layout, 4px spacing grid, OpenAI Light Monochrome tokens.
+ */
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  color-scheme: light;
+  background: var(--gag-surface);
+  color: var(--gag-text-1);
+  font-family: var(--gag-font-sans);
+  font-size: var(--gag-text-base);
+  line-height: 1.5;
+}
+
+.gag-app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 100vh;
+  background: var(--gag-surface);
+  color: var(--gag-text-1);
+}
+
+.gag-app-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gag-space-3);
+  min-height: var(--gag-space-10);
+  padding: 0 var(--gag-space-4);
+  background: var(--gag-surface);
+  border-bottom: 1px solid var(--gag-line-divider);
+}
+
+.gag-app-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gag-space-2);
+  color: var(--gag-text-1);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.gag-app-title {
+  margin: 0;
+  font-size: var(--gag-text-md);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.gag-app-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gag-space-1);
+}
+
+.gag-app-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gag-space-1);
+  min-height: 28px;
+  padding: 0 var(--gag-space-2);
+  border-radius: var(--gag-radius-sm);
+  color: var(--gag-text-2);
+  text-decoration: none;
+  font-size: var(--gag-text-sm);
+  border: 1px solid transparent;
+  transition: background var(--gag-transition-fast), color var(--gag-transition-fast);
+}
+
+.gag-app-nav-link:hover {
+  background: var(--gag-surface-hover);
+  color: var(--gag-text-1);
+}
+
+.gag-app-nav-link[aria-current="page"] {
+  background: var(--gag-ai-accent-soft);
+  color: var(--gag-ai-accent-hover);
+  border-color: var(--gag-ai-accent);
+  font-weight: 600;
+}
+
+.gag-app-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gag-space-2);
+}
+
+.gag-app-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Conversation message cards */
+.gag-msg-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gag-space-2);
+  padding: var(--gag-space-3) var(--gag-space-4);
+  border-radius: var(--gag-radius-md);
+  border: 1px solid var(--gag-line-subtle);
+  background: var(--gag-surface);
+}
+
+.gag-msg-user {
+  background: var(--gag-surface-muted);
+  border-color: var(--gag-line-divider);
+}
+
+.gag-msg-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gag-space-2);
+  font-size: var(--gag-text-xs);
+  color: var(--gag-text-3);
+}
+
+.gag-msg-role {
+  font-weight: 600;
+  color: var(--gag-text-1);
+}
+
+/* Auth login page */
+.gag-login-main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--gag-space-6) var(--gag-space-4);
+  background: var(--gag-surface-muted);
+}
+
+.gag-login-card {
+  width: min(400px, 100%);
+  background: var(--gag-surface);
+  border: 1px solid var(--gag-line-divider);
+  border-radius: var(--gag-radius-lg);
+  box-shadow: var(--gag-shadow-md);
+  padding: var(--gag-space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gag-space-4);
+}
+
+.gag-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gag-space-1);
+}
+
+.gag-form-label {
+  font-size: var(--gag-text-sm);
+  font-weight: 500;
+  color: var(--gag-text-1);
+}
+
+.gag-form-error {
+  font-size: var(--gag-text-xs);
+  color: var(--gag-danger);
+}
+
+/* Help & Docs page */
+.gag-help-main {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--gag-space-6) var(--gag-space-4);
+  background: var(--gag-surface);
+}
+
+.gag-help-inner {
+  width: min(860px, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gag-space-4);
+}
+
+.gag-help-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gag-space-2);
+}
+
+.gag-help-code {
+  font-family: var(--gag-font-mono);
+  font-size: var(--gag-text-xs);
+  background: var(--gag-surface-muted);
+  border: 1px solid var(--gag-line-subtle);
+  border-radius: var(--gag-radius-xs);
+  padding: 2px var(--gag-space-2);
+}
+
+.gag-empty-welcome {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gag-space-3);
+  padding: var(--gag-space-4);
+  border: 1px solid var(--gag-line-divider);
+  border-radius: var(--gag-radius-md);
+  background: var(--gag-surface-muted);
+}
+
+.gag-section-tabs {
+  display: flex;
+  gap: var(--gag-space-1);
+  margin-bottom: var(--gag-space-2);
+}

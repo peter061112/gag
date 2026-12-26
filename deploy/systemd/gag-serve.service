@@ -1,0 +1,33 @@
+[Unit]
+Description=gag Agent HTTP/SSE/MCP Server
+Documentation=https://github.com/peter061112/gag
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gag
+Group=gag
+ExecStart=/usr/local/bin/gag serve --listen=127.0.0.1:8080 --metrics-addr=127.0.0.1:9091 --drain-timeout=25s
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+Environment=TZ=UTC
+
+# Sandboxing and least-privilege hardening
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+StateDirectory=gag
+ReadWritePaths=/var/lib/gag
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,39 @@
+{
+  "name": "@gag/ui-mui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional MUI theme bridge and Light-Only workbench/drawer wrappers for @gag/ui",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "peerDependencies": {
+    "@mui/material": ">=6.0.0",
+    "react": ">=19.0.0",
+    "react-dom": ">=19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@mui/material": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "@gag/ui": "*",
+    "@gag/ui-core": "*"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  }
+}

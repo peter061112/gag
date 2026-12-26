@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.gag.serve</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/gag</string>
+    <string>serve</string>
+    <string>--listen=127.0.0.1:8080</string>
+    <string>--metrics-addr=127.0.0.1:9091</string>
+    <string>--drain-timeout=25s</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ExitTimeOut</key>
+  <integer>45</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TZ</key>
+    <string>UTC</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <!-- Customize log paths to ~/Library/Logs/gag-serve.*.log (absolute path) if preferred. -->
+  <key>StandardOutPath</key>
+  <string>/tmp/gag-serve.stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/gag-serve.stderr.log</string>
+</dict>
+</plist>

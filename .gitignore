@@ -1,0 +1,25 @@
+# Binaries & build outputs
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+coverage.*
+
+# Node / Web
+node_modules/
+.vite/
+*.tsbuildinfo
+
+# Local env & secrets
+.env
+.env.*
+auth.json
+*.local.toml
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

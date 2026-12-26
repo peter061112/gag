@@ -1,0 +1,43 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gag
+  labels:
+    app.kubernetes.io/name: gag
+    app.kubernetes.io/component: server
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gag
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow business HTTP/SSE/WS traffic ONLY on port 8080 from ingress gateway pods.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              app.kubernetes.io/component: ingress-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    # Allow Prometheus scraping ONLY on dedicated port 9091 from monitoring namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              app.kubernetes.io/component: monitoring
+      ports:
+        - protocol: TCP
+          port: 9091
+  egress:
+    # Allow cluster DNS resolution.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow controlled outbound HTTPS to upstream API providers (tighten with ipBlock/egress proxy as needed).
+    - ports:
+        - protocol: TCP
+          port: 443

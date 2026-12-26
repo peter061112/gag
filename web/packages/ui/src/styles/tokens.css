@@ -1,0 +1,162 @@
+/*
+ * @gag/ui OpenAI Light Monochrome semantic design tokens.
+ * Strictly Light-Only (color-scheme: light). Zero dark mode branches.
+ * All palette hex values live exclusively in this semantic token sheet.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Core surfaces */
+  --gag-surface: #FFFFFF;
+  --gag-surface-muted: #F7F7F8;
+  --gag-surface-elevated: #FFFFFF;
+  --gag-surface-hover: #EFEFF1;
+  --gag-surface-active: #E6E7EA;
+  --gag-surface-overlay: rgba(15, 23, 42, 0.36);
+
+  /* Borders & dividers */
+  --gag-line-divider: #E5E7EB;
+  --gag-line-subtle: #ECEEF2;
+  --gag-line-strong: #CBD5E1;
+
+  /* Monochrome ink hierarchy */
+  --gag-text-1: #0D0D0D;
+  --gag-text-2: #4B5563;
+  --gag-text-3: #596270;
+  --gag-text-inverse: #FFFFFF;
+
+  /* Brand & semantic accents (WCAG 2.1 AA >= 4.5:1 on light surfaces & white ink) */
+  --gag-ai-accent: #0C7A5F;
+  --gag-ai-accent-hover: #08664E;
+  --gag-ai-accent-soft: #ECFDF5;
+  --gag-info: #2563EB;
+  --gag-info-soft: #EFF6FF;
+  --gag-success: #15803D;
+  --gag-success-soft: #F0FDF4;
+  --gag-warning: #B45309;
+  --gag-warning-soft: #FFFBEB;
+  --gag-danger: #B91C1C;
+  --gag-danger-soft: #FEF2F2;
+  --gag-mark-bg: #FEF08A;
+
+  /* Dark code / terminal surface (the sole permitted dark surface in Light-Only theme) */
+  --gag-code-bg: #0F172A;
+  --gag-code-header-bg: #1E293B;
+  --gag-code-border: #334155;
+  --gag-code-text: #F8FAFC;
+  --gag-code-muted: #94A3B8;
+
+  /* Diff & ANSI semantic tokens */
+  --gag-diff-add-bg: #ECFDF5;
+  --gag-diff-add-word: #BBF7D0;
+  --gag-diff-add-ink: #14532D;
+  --gag-diff-del-bg: #FEF2F2;
+  --gag-diff-del-word: #FECACA;
+  --gag-diff-del-ink: #7F1D1D;
+  --gag-diff-hunk-bg: #F1F5F9;
+  --gag-diff-hunk-ink: #334155;
+  --gag-diff-conflict-bg: #FFFBEB;
+
+  /* ANSI palette inside dark terminal surface */
+  --gag-ansi-black: #334155;
+  --gag-ansi-red: #F87171;
+  --gag-ansi-green: #4ADE80;
+  --gag-ansi-yellow: #FACC15;
+  --gag-ansi-blue: #60A5FA;
+  --gag-ansi-magenta: #C084FC;
+  --gag-ansi-cyan: #22D3EE;
+  --gag-ansi-white: #F8FAFC;
+
+  /* Context breakdown 5-segment semantic fills */
+  --gag-seg-system: #334155;
+  --gag-seg-tools: #2563EB;
+  --gag-seg-history: #0C7A5F;
+  --gag-seg-outputs: #D97706;
+  --gag-seg-active: #7C3AED;
+
+  /* Compatibility aliases matching PRD semantic token names */
+  --surface: var(--gag-surface);
+  --surface-muted: var(--gag-surface-muted);
+  --line-divider: var(--gag-line-divider);
+  --line-subtle: var(--gag-line-subtle);
+  --text-1: var(--gag-text-1);
+  --text-2: var(--gag-text-2);
+  --text-3: var(--gag-text-3);
+  --ai-accent: var(--gag-ai-accent);
+  --ai-accent-hover: var(--gag-ai-accent-hover);
+  --warning: var(--gag-warning);
+  --danger: var(--gag-danger);
+
+  /* 4px spacing scale */
+  --gag-space-1: 4px;
+  --gag-space-2: 8px;
+  --gag-space-3: 12px;
+  --gag-space-4: 16px;
+  --gag-space-5: 20px;
+  --gag-space-6: 24px;
+  --gag-space-8: 32px;
+  --gag-space-10: 40px;
+  --gag-space-12: 48px;
+  --space-1: var(--gag-space-1);
+  --space-2: var(--gag-space-2);
+  --space-3: var(--gag-space-3);
+  --space-4: var(--gag-space-4);
+  --space-5: var(--gag-space-5);
+  --space-6: var(--gag-space-6);
+  --space-8: var(--gag-space-8);
+  --space-10: var(--gag-space-10);
+  --space-12: var(--gag-space-12);
+
+  /* Typography */
+  --gag-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --gag-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --gag-text-xs: 12px;
+  --gag-text-sm: 13px;
+  --gag-text-base: 14px;
+  --gag-text-md: 15px;
+  --gag-text-lg: 16px;
+
+  /* Radii & elevation */
+  --gag-radius-xs: 4px;
+  --gag-radius-sm: 6px;
+  --gag-radius-md: 8px;
+  --gag-radius-lg: 12px;
+  --gag-radius-pill: 9999px;
+  --gag-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --gag-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+  --gag-shadow-lg: 0 12px 28px rgba(15, 23, 42, 0.14);
+
+  /* Layout metrics */
+  --gag-sidebar-min: 220px;
+  --gag-sidebar-max: 420px;
+  --gag-sidebar-rail: 64px;
+  --gag-rail-width: 48px;
+  --gag-stack-width: 328px;
+  --gag-transcript-narrow: 740px;
+  --gag-transcript-wide: 960px;
+  --gag-composer-collapsed-h: 46px;
+  --gag-composer-steer-h: 48px;
+
+  /* Motion */
+  --gag-transition-fast: 120ms ease;
+  --gag-transition-base: 180ms ease;
+
+  /* Z-index layers */
+  --gag-z-base: 1;
+  --gag-z-sticky: 20;
+  --gag-z-rail: 30;
+  --gag-z-popover: 40;
+  --gag-z-drawer: 50;
+  --gag-z-modal: 60;
+  --gag-z-toast: 70;
+}
+
+/* Reduced-motion convergence controlled via root attribute (container-first) */
+[data-reduced-motion="true"],
+[data-reduced-motion="true"] * {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

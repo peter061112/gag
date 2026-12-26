@@ -1,0 +1,41 @@
+# Generic Ingress example routing external traffic ONLY to business port :8080.
+# External requests to /metrics MUST be blocked with 404 (metrics stay isolated on :9091).
+# Streaming SSE/WebSocket paths MUST disable proxy buffering and set:
+#   response_header_timeout: "0s"
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gag
+  labels:
+    app.kubernetes.io/name: gag
+    app.kubernetes.io/component: server
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      location = /metrics {
+        add_header Cache-Control "no-store" always;
+        return 404;
+      }
+      location ^~ /metrics/ {
+        add_header Cache-Control "no-store" always;
+        return 404;
+      }
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - gag.example.com
+      secretName: gag-tls
+  rules:
+    - host: gag.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gag
+                port:
+                  number: 8080

@@ -1,0 +1,392 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build, Sign, Attest, and Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.version }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          ver="${tag#v}"
+          prerelease="false"
+          channel="stable"
+          if [[ "${ver}" == *-* ]]; then
+            prerelease="true"
+            channel="beta"
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${ver}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${GITHUB_SHA::12}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${prerelease}" >> "${GITHUB_OUTPUT}"
+          echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
+          echo "published_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+      - name: Run unit tests (full & noembedui)
+        run: |
+          go test -race -count=1 -timeout=30s ./...
+          go test -race -tags noembedui -count=1 -timeout=30s ./...
+
+      - name: Derive optional Ed25519 release public key
+        id: ed25519_key
+        env:
+          RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${RELEASE_ED25519_PRIVATE_KEY}" ]]; then
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+            echo "public_key_hex=" >> "${GITHUB_OUTPUT}"
+            echo "RELEASE_ED25519_PRIVATE_KEY not configured; skipping pinned Ed25519 key injection"
+            exit 0
+          fi
+          pub_hex="$(python3 - <<'PY'
+          import base64, os, sys
+          raw = os.environ["RELEASE_ED25519_PRIVATE_KEY"].strip()
+          data = None
+          try:
+              b = bytes.fromhex(raw)
+              if len(b) in (32, 64):
+                  data = b
+          except ValueError:
+              pass
+          if data is None:
+              b = base64.b64decode(raw)
+              if len(b) in (32, 64):
+                  data = b
+          if data is None:
+              sys.exit("invalid RELEASE_ED25519_PRIVATE_KEY: expected 32-byte seed or 64-byte private key (hex or base64)")
+          if len(data) == 64:
+              print(data[32:].hex())
+          else:
+              sys.exit("use go helper for 32-byte seed")
+          PY
+          )" 2>/dev/null || {
+            tmp_pub="$(mktemp -d)"
+            cat > "${tmp_pub}/derive_pub.go" <<'GO'
+          package main
+          import (
+              "crypto/ed25519"
+              "encoding/base64"
+              "encoding/hex"
+              "fmt"
+              "os"
+              "strings"
+          )
+          func decodeKey(raw string) (ed25519.PrivateKey, error) {
+              raw = strings.TrimSpace(raw)
+              if b, err := hex.DecodeString(raw); err == nil {
+                  switch len(b) {
+                  case ed25519.SeedSize:
+                      return ed25519.NewKeyFromSeed(b), nil
+                  case ed25519.PrivateKeySize:
+                      return ed25519.PrivateKey(b), nil
+                  }
+              }
+              if b, err := base64.StdEncoding.DecodeString(raw); err == nil {
+                  switch len(b) {
+                  case ed25519.SeedSize:
+                      return ed25519.NewKeyFromSeed(b), nil
+                  case ed25519.PrivateKeySize:
+                      return ed25519.PrivateKey(b), nil
+                  }
+              }
+              return nil, fmt.Errorf("invalid Ed25519 private key")
+          }
+          func main() {
+              priv, err := decodeKey(os.Getenv("RELEASE_ED25519_PRIVATE_KEY"))
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+              pub := priv.Public().(ed25519.PublicKey)
+              fmt.Print(hex.EncodeToString(pub))
+          }
+          GO
+            pub_hex="$(go run "${tmp_pub}/derive_pub.go")"
+            rm -rf "${tmp_pub}"
+          }
+          echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          echo "public_key_hex=${pub_hex}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build deterministic 5-platform archives and SHA256SUMS
+        env:
+          RELEASE_PUBLIC_KEY_HEX: ${{ steps.ed25519_key.outputs.public_key_hex }}
+          REL_TAG: ${{ steps.meta.outputs.tag }}
+          REL_VER: ${{ steps.meta.outputs.version }}
+          REL_COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          if [[ -z "${RELEASE_PUBLIC_KEY_HEX}" ]]; then
+            ./scripts/build.sh \
+              --version "${REL_TAG}" \
+              --commit "${REL_COMMIT}" \
+              --out-dir dist/release
+          else
+            mkdir -p dist/release
+            WORK_DIR="$(mktemp -d)"
+            trap 'rm -rf "${WORK_DIR}"' EXIT
+            LDFLAGS="-s -w -buildid= -X github.com/peter061112/gag/internal/buildinfo.Version=${REL_TAG} -X github.com/peter061112/gag/internal/buildinfo.Commit=${REL_COMMIT} -X github.com/peter061112/gag/internal/buildinfo.BuildDate=unknown -X github.com/peter061112/gag/internal/upgrade.ReleasePublicKeyHex=${RELEASE_PUBLIC_KEY_HEX}"
+            PLATFORMS=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64)
+            : > "${WORK_DIR}/SHA256SUMS"
+            for target in "${PLATFORMS[@]}"; do
+              GOOS="${target%/*}"
+              GOARCH="${target#*/}"
+              BIN_NAME="gag"
+              ARCHIVE_EXT="tar.gz"
+              if [[ "${GOOS}" == "windows" ]]; then
+                BIN_NAME="gag.exe"
+                ARCHIVE_EXT="zip"
+              fi
+              STAGE="${WORK_DIR}/stage_${GOOS}_${GOARCH}"
+              mkdir -p "${STAGE}"
+              CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+                go build -trimpath -buildvcs=false -ldflags "${LDFLAGS}" -o "${STAGE}/${BIN_NAME}" ./cmd/gag
+              cp LICENSE README.md "${STAGE}/"
+              chmod 0755 "${STAGE}/${BIN_NAME}"
+              chmod 0644 "${STAGE}/LICENSE" "${STAGE}/README.md"
+              TZ=UTC touch -t 198001010000.00 "${STAGE}/${BIN_NAME}" "${STAGE}/LICENSE" "${STAGE}/README.md"
+              ARCHIVE_NAME="gag_${REL_VER}_${GOOS}_${GOARCH}.${ARCHIVE_EXT}"
+              ARCHIVE_PATH="dist/release/${ARCHIVE_NAME}"
+              if [[ "${ARCHIVE_EXT}" == "zip" ]]; then
+                python3 - "${STAGE}" "${ARCHIVE_PATH}" LICENSE README.md "${BIN_NAME}" <<'PY'
+          import os, stat, sys, zipfile
+          stage_dir, archive_path = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for name in sys.argv[3:]:
+                  with open(os.path.join(stage_dir, name), "rb") as fh:
+                      data = fh.read()
+                  mode = stat.S_IFREG | (0o755 if name.endswith(".exe") else 0o644)
+                  zi = zipfile.ZipInfo(filename=name, date_time=(1980, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zi.create_system = 3
+                  zi.external_attr = mode << 16
+                  zf.writestr(zi, data)
+          PY
+              else
+                tar --sort=name --mtime='UTC 1980-01-01 00:00:00' --owner=0 --group=0 --numeric-owner \
+                  -cf - -C "${STAGE}" LICENSE README.md "${BIN_NAME}" \
+                  | gzip -n -9 > "${ARCHIVE_PATH}"
+              fi
+              printf '%s  %s\n' "$(sha256sum "${ARCHIVE_PATH}" | awk '{print $1}')" "${ARCHIVE_NAME}" >> "${WORK_DIR}/SHA256SUMS"
+            done
+            LC_ALL=C sort -k2 "${WORK_DIR}/SHA256SUMS" > dist/release/SHA256SUMS
+          fi
+
+      - name: Verify built Linux binary metadata and runtime
+        run: |
+          mkdir -p /tmp/verify-bin
+          tar -xzf "dist/release/gag_${{ steps.meta.outputs.version }}_linux_amd64.tar.gz" -C /tmp/verify-bin
+          go version -m /tmp/verify-bin/gag
+          /tmp/verify-bin/gag --version
+          /tmp/verify-bin/gag version --json
+
+      - name: Sign SHA256SUMS with Ed25519 (internal/upgrade compatible)
+        if: steps.ed25519_key.outputs.enabled == 'true'
+        env:
+          RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY }}
+          RELEASE_PUBLIC_KEY_HEX: ${{ steps.ed25519_key.outputs.public_key_hex }}
+        run: |
+          tmp_sign="$(mktemp -d)"
+          trap 'rm -rf "${tmp_sign}"' EXIT
+          cat > "${tmp_sign}/sign.go" <<'GO'
+          package main
+
+          import (
+              "crypto/ed25519"
+              "encoding/base64"
+              "encoding/hex"
+              "fmt"
+              "os"
+              "strings"
+          )
+
+          func decodeKey(raw string) (ed25519.PrivateKey, error) {
+              raw = strings.TrimSpace(raw)
+              if b, err := hex.DecodeString(raw); err == nil {
+                  switch len(b) {
+                  case ed25519.SeedSize:
+                      return ed25519.NewKeyFromSeed(b), nil
+                  case ed25519.PrivateKeySize:
+                      return ed25519.PrivateKey(b), nil
+                  }
+              }
+              if b, err := base64.StdEncoding.DecodeString(raw); err == nil {
+                  switch len(b) {
+                  case ed25519.SeedSize:
+                      return ed25519.NewKeyFromSeed(b), nil
+                  case ed25519.PrivateKeySize:
+                      return ed25519.PrivateKey(b), nil
+                  }
+              }
+              return nil, fmt.Errorf("invalid Ed25519 private key")
+          }
+
+          func main() {
+              priv, err := decodeKey(os.Getenv("RELEASE_ED25519_PRIVATE_KEY"))
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+              sums, err := os.ReadFile("dist/release/SHA256SUMS")
+              if err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+              sig := ed25519.Sign(priv, sums)
+              pub := priv.Public().(ed25519.PublicKey)
+              if !ed25519.Verify(pub, sums, sig) {
+                  fmt.Fprintln(os.Stderr, "ed25519 self-verification failed")
+                  os.Exit(1)
+              }
+              if want := strings.TrimSpace(os.Getenv("RELEASE_PUBLIC_KEY_HEX")); want != "" && hex.EncodeToString(pub) != want {
+                  fmt.Fprintln(os.Stderr, "ed25519 public key mismatch")
+                  os.Exit(1)
+              }
+              encoded := base64.StdEncoding.EncodeToString(sig) + "\n"
+              if err := os.WriteFile("dist/release/SHA256SUMS.sig", []byte(encoded), 0o644); err != nil {
+                  fmt.Fprintln(os.Stderr, err)
+                  os.Exit(1)
+              }
+          }
+          GO
+          go run "${tmp_sign}/sign.go"
+
+      - name: Generate channels/stable.json release metadata
+        env:
+          REL_TAG: ${{ steps.meta.outputs.tag }}
+          REL_VER: ${{ steps.meta.outputs.version }}
+          REL_CHANNEL: ${{ steps.meta.outputs.channel }}
+          REL_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          REL_PUBLISHED_AT: ${{ steps.meta.outputs.published_at }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist/release/channels
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          tag = os.environ["REL_TAG"]
+          ver = os.environ["REL_VER"]
+          channel = os.environ["REL_CHANNEL"]
+          prerelease = os.environ["REL_PRERELEASE"].lower() == "true"
+          published_at = os.environ["REL_PUBLISHED_AT"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+
+          assets = {}
+          for p in sorted(pathlib.Path("dist/release").glob("gag_*")):
+              if p.name.endswith((".tar.gz", ".zip")) and "airgapped_bundle" not in p.name:
+                  assets[p.name] = f"{base}/{p.name}"
+
+          manifest = {
+              "version": ver,
+              "tag_name": tag,
+              "channel": channel,
+              "prerelease": prerelease,
+              "published_at": published_at,
+              "release_base_url": base,
+              "checksums_url": f"{base}/SHA256SUMS",
+              "signature_url": f"{base}/SHA256SUMS.sig",
+              "assets": assets,
+          }
+          out_path = pathlib.Path("dist/release/channels") / f"{channel}.json"
+          out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          # Always emit channels/stable.json for stable channel discovery compatibility.
+          stable_path = pathlib.Path("dist/release/channels/stable.json")
+          if channel != "stable" and not stable_path.exists():
+              stable_manifest = dict(manifest, channel="stable")
+              stable_path.write_text(json.dumps(stable_manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+          cat dist/release/channels/stable.json
+
+      - name: Generate CycloneDX and SPDX SBOMs
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/release/gag_${{ steps.meta.outputs.version }}.cdx.json
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/release/gag_${{ steps.meta.outputs.version }}.spdx.json
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign SHA256SUMS with keyless Cosign
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign-blob --yes \
+            --output-signature dist/release/SHA256SUMS.cosign.sig \
+            --output-certificate dist/release/SHA256SUMS.cosign.pem \
+            dist/release/SHA256SUMS
+
+      - name: Package Air-Gapped offline bundle
+        run: |
+          bundle_dir="/tmp/airgapped-bundle"
+          mkdir -p "${bundle_dir}/channels"
+          cp dist/release/gag_*.tar.gz dist/release/gag_*.zip dist/release/SHA256SUMS dist/release/SHA256SUMS.cosign.sig dist/release/SHA256SUMS.cosign.pem "${bundle_dir}/"
+          if [[ -f dist/release/SHA256SUMS.sig ]]; then
+            cp dist/release/SHA256SUMS.sig "${bundle_dir}/"
+          fi
+          cp dist/release/channels/*.json "${bundle_dir}/channels/"
+          cp scripts/install.sh scripts/install.ps1 "${bundle_dir}/"
+          tar --sort=name --mtime='UTC 1980-01-01 00:00:00' --owner=0 --group=0 --numeric-owner \
+            -cf - -C "${bundle_dir}" . \
+            | gzip -n -9 > "dist/release/gag_${{ steps.meta.outputs.version }}_airgapped_bundle.tar.gz"
+
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/release/gag_*.tar.gz
+            dist/release/gag_*.zip
+            dist/release/SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/release/gag_*.tar.gz
+            dist/release/gag_*.zip
+            dist/release/SHA256SUMS
+            dist/release/SHA256SUMS.sig
+            dist/release/SHA256SUMS.cosign.sig
+            dist/release/SHA256SUMS.cosign.pem
+            dist/release/channels/*.json
+            dist/release/*.cdx.json
+            dist/release/*.spdx.json
