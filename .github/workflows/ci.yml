@@ -34,10 +34,26 @@ jobs:
           go vet -tags noembedui ./...
 
       - name: Test full variant
-        run: go test -race -count=1 -timeout=60s -coverprofile=coverage-full.out ./...
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race -count=1 -timeout=60s -coverprofile=coverage-full.out ./... 2>&1 | tee /tmp/go-test-full.log || {
+            grep -E '(^--- FAIL:|^FAIL[[:space:]]|[A-Za-z0-9_]+\.go:[0-9]+:|panic:|DATA RACE|timed out)' /tmp/go-test-full.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          }
 
       - name: Test headless noembedui variant
-        run: go test -race -tags noembedui -count=1 -timeout=60s -coverprofile=coverage-noembedui.out ./...
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race -tags noembedui -count=1 -timeout=60s -coverprofile=coverage-noembedui.out ./... 2>&1 | tee /tmp/go-test-noembedui.log || {
+            grep -E '(^--- FAIL:|^FAIL[[:space:]]|[A-Za-z0-9_]+\.go:[0-9]+:|panic:|DATA RACE|timed out)' /tmp/go-test-noembedui.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          }
 
       - name: Build and smoke-test both variants
         run: |
