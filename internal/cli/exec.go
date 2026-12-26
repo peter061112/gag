@@ -199,15 +199,20 @@ func (a *cliApp) runHeadless(rc *ResolvedCLIContext, args []string, readPipedStd
 		input.Metadata = map[string]string{"append_system_prompt": rc.AppendSystemPrompt}
 	}
 
+	// Subscribe on the session broker BEFORE StartRun so zero frames (including early
+	// run.start) can be missed in --json mode or during --max-turns tool capture.
+	sub, subErr := sess.Broker().SubscribeWithSnapshot(0)
+
 	// Execute run (with streaming NDJSON when --json is enabled).
 	rh, err := sess.StartRun(a.ctx, input)
 	if err != nil {
+		if sub != nil {
+			sub.Cancel()
+		}
 		return err
 	}
+	runID := rh.ID()
 
-	// Subscribe immediately so zero frames are missed in --json mode AND so tool outputs
-	// can be preserved across --max-turns exits.
-	sub, subErr := rh.Stream(0)
 	var (
 		streamWG    sync.WaitGroup
 		toolOutputs []string
@@ -218,9 +223,9 @@ func (a *cliApp) runHeadless(rc *ResolvedCLIContext, args []string, readPipedStd
 		go func() {
 			defer streamWG.Done()
 			defer sub.Cancel()
-			emitFrame := func(f *events.EncodedFrame) {
-				if f == nil {
-					return
+			emitFrame := func(f *events.EncodedFrame) bool {
+				if f == nil || f.RunID != runID {
+					return false
 				}
 				if f.Type == events.EventToolOutputDelta {
 					var tp events.ToolOutputDeltaPayload
@@ -250,11 +255,11 @@ func (a *cliApp) runHeadless(rc *ResolvedCLIContext, args []string, readPipedStd
 						_, _ = outWriter.Write(b)
 					}
 				}
+				return f.Type == events.EventRunDone || f.Type == events.EventRunError
 			}
 
 			for _, f := range sub.MissedFrames {
-				emitFrame(f)
-				if f.Type == events.EventRunDone || f.Type == events.EventRunError {
+				if emitFrame(f) {
 					return
 				}
 			}
@@ -264,8 +269,7 @@ func (a *cliApp) runHeadless(rc *ResolvedCLIContext, args []string, readPipedStd
 					if !ok {
 						return
 					}
-					emitFrame(f)
-					if f.Type == events.EventRunDone || f.Type == events.EventRunError {
+					if emitFrame(f) {
 						return
 					}
 				case <-sub.Done():
